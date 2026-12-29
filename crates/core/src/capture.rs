@@ -109,7 +109,62 @@ pub enum Outcome {
 enum Drag {
     Draw(PhysicalPoint),
     Move(PhysicalPoint, PhysicalRect),
-    Resize(PhysicalRect, usize),
+    Resize(PhysicalRect, ResizeHandle),
+}
+
+#[derive(Clone, Copy)]
+enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+impl ResizeHandle {
+    const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Right,
+        Self::BottomRight,
+        Self::Bottom,
+        Self::BottomLeft,
+        Self::Left,
+    ];
+
+    fn moves_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft | Self::Left)
+    }
+    fn moves_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::Right | Self::BottomRight)
+    }
+    fn moves_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Top | Self::TopRight)
+    }
+    fn moves_bottom(self) -> bool {
+        matches!(self, Self::BottomRight | Self::Bottom | Self::BottomLeft)
+    }
+    fn position(self, rect: PhysicalRect) -> PhysicalPoint {
+        let x = if self.moves_left() {
+            rect.x
+        } else if self.moves_right() {
+            rect.right()
+        } else {
+            (i64::from(rect.x) + i64::from(rect.width) / 2) as i32
+        };
+        let y = if self.moves_top() {
+            rect.y
+        } else if self.moves_bottom() {
+            rect.bottom()
+        } else {
+            (i64::from(rect.y) + i64::from(rect.height) / 2) as i32
+        };
+        PhysicalPoint { x, y }
+    }
 }
 
 /// The sole owner of the frozen desktop. A successful output or cancellation releases it.
@@ -178,7 +233,8 @@ impl CaptureSession {
     }
     pub fn begin_adjust(&mut self, p: PhysicalPoint, radius: i32) {
         if let Some(selection) = self.selection.filter(|_| self.finished) {
-            if let Some(handle) = handles(selection).iter().position(|h| {
+            if let Some(handle) = ResizeHandle::ALL.into_iter().find(|handle| {
+                let h = handle.position(selection);
                 (i64::from(h.x) - i64::from(p.x)).abs() <= i64::from(radius)
                     && (i64::from(h.y) - i64::from(p.y)).abs() <= i64::from(radius)
             }) {
@@ -211,16 +267,16 @@ impl CaptureSession {
             }
             Some(Drag::Resize(rect, handle)) => {
                 let (mut x, mut y, mut r, mut b) = (rect.x, rect.y, rect.right(), rect.bottom());
-                if [0, 6, 7].contains(&handle) {
+                if handle.moves_left() {
                     x = p.x;
                 }
-                if [2, 3, 4].contains(&handle) {
+                if handle.moves_right() {
                     r = p.x;
                 }
-                if [0, 1, 2].contains(&handle) {
+                if handle.moves_top() {
                     y = p.y;
                 }
-                if [4, 5, 6].contains(&handle) {
+                if handle.moves_bottom() {
                     b = p.y;
                 }
                 PhysicalRect::from_points(PhysicalPoint { x, y }, PhysicalPoint { x: r, y: b }).ok()
@@ -312,33 +368,7 @@ impl CaptureSession {
     }
 }
 pub fn handles(r: PhysicalRect) -> [PhysicalPoint; 8] {
-    let mx = (i64::from(r.x) + i64::from(r.width) / 2) as i32;
-    let my = (i64::from(r.y) + i64::from(r.height) / 2) as i32;
-    [
-        PhysicalPoint { x: r.x, y: r.y },
-        PhysicalPoint { x: mx, y: r.y },
-        PhysicalPoint {
-            x: r.right(),
-            y: r.y,
-        },
-        PhysicalPoint {
-            x: r.right(),
-            y: my,
-        },
-        PhysicalPoint {
-            x: r.right(),
-            y: r.bottom(),
-        },
-        PhysicalPoint {
-            x: mx,
-            y: r.bottom(),
-        },
-        PhysicalPoint {
-            x: r.x,
-            y: r.bottom(),
-        },
-        PhysicalPoint { x: r.x, y: my },
-    ]
+    ResizeHandle::ALL.map(|handle| handle.position(r))
 }
 
 /// Choose a panel outside the selection; hide it when no unobstructed position fits.

@@ -11,5 +11,6 @@
   "future_annotation": "Annotation will be available in a later update.",
   "copied": "Copied to clipboard", "saved": "Image saved", "hotkey": "Ctrl + Shift + A",
   "settings": "Preferences", "error": "Could not complete the action", "png": "PNG image",
-  "jpeg": "JPEG image", "webp": "WebP image", "done": "Done"
+  "jpeg": "JPEG image", "webp": "WebP image", "done": "Done",
+  "replace_image": "Replace this existing image?"
 }

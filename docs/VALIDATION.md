@@ -24,3 +24,11 @@ releasing the frozen frame.
 Refer to [capture acceptance](CAPTURE-ACCEPTANCE.md) for remaining real
 mixed-DPI, clipboard-consumer and file-dialog verification. These hardware and
 interactive checks have not been represented as automated passes.
+
+The Standards review found an untranslated overwrite confirmation and suggested
+named resize handles. The follow-up moves the confirmation into the English and
+Chinese catalogs and passes the selected text to the native adapter; resizing
+now uses named handles with explicit edge semantics. The full verification
+script passed again with 15 tests, including bilingual confirmation coverage
+and exact expected bounds for all eight resize handles. Complete follow-up logs
+are retained as `target/implementation-evidence/review-fix-verification.log`.

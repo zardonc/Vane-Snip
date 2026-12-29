@@ -305,8 +305,11 @@ impl Overlay {
             }
         };
         self.state.borrow_mut().busy = true;
+        let replace_prompt = Catalog::bundled()
+            .text(self.locale, "replace_image")
+            .to_owned();
         let result = self.background.dispatch(async move {
-            output::choose_save_path(owner).and_then(|path| {
+            output::choose_save_path(owner, &replace_prompt).and_then(|path| {
                 if let Some(path) = path {
                     output::save(&image, &path)?;
                     Ok(true)

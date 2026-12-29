@@ -66,7 +66,7 @@ pub fn copy(raster: &Raster, owner: HWND) -> anyhow::Result<()> {
     dib.transfer(CF_DIB)?;
     Ok(())
 }
-pub fn choose_save_path(owner: usize) -> anyhow::Result<Option<PathBuf>> {
+pub fn choose_save_path(owner: usize, replace_prompt: &str) -> anyhow::Result<Option<PathBuf>> {
     let mut name = vec![0u16; 32768];
     let initial = wide("Screenshot.png");
     name[..initial.len()].copy_from_slice(&initial);
@@ -105,10 +105,7 @@ pub fn choose_save_path(owner: usize) -> anyhow::Result<Option<PathBuf>> {
             "webp"
         });
         if path.exists() {
-            let prompt = wide(&format!(
-                "{}\n\nReplace this existing image?",
-                path.display()
-            ));
+            let prompt = wide(&format!("{}\n\n{replace_prompt}", path.display()));
             let answer = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     owner as HWND,

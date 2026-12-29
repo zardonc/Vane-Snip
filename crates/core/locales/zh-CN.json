@@ -10,5 +10,5 @@
   "future_recognition": "识别功能将在后续更新中开放。", "future_annotation": "标注功能将在后续更新中开放。",
   "copied": "已复制到剪贴板", "saved": "图片已保存", "hotkey": "Ctrl + Shift + A",
   "settings": "偏好设置", "error": "操作未能完成", "png": "PNG 图片", "jpeg": "JPEG 图片",
-  "webp": "WebP 图片", "done": "完成"
+  "webp": "WebP 图片", "done": "完成", "replace_image": "是否替换现有图片？"
 }

@@ -50,6 +50,16 @@ fn eight_handles_resize_and_reverse_drag_clamps_to_the_frozen_desktop() {
     session.finish_drag().unwrap();
     assert_eq!(session.selection(), Some(bounds));
     let selection = PhysicalRect::new(-40, -20, 80, 40).unwrap();
+    let resized = [
+        (-35, -15, 75, 35),
+        (-40, -15, 80, 35),
+        (-40, -15, 85, 35),
+        (-40, -20, 85, 40),
+        (-40, -20, 85, 45),
+        (-40, -20, 80, 45),
+        (-35, -20, 75, 45),
+        (-35, -20, 75, 40),
+    ];
     for (index, handle) in vane_core::capture::handles(selection)
         .into_iter()
         .enumerate()
@@ -61,7 +71,12 @@ fn eight_handles_resize_and_reverse_drag_clamps_to_the_frozen_desktop() {
             y: handle.y + 5,
         });
         session.finish_drag().unwrap();
-        assert_ne!(session.selection(), Some(selection), "handle {index}");
+        let (x, y, width, height) = resized[index];
+        assert_eq!(
+            session.selection(),
+            Some(PhysicalRect::new(x, y, width, height).unwrap()),
+            "handle {index}"
+        );
         assert!(session.crop().is_ok());
     }
     assert!(

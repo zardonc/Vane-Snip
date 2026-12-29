@@ -1,0 +1,81 @@
+{
+  "projectId": "8314282005250544451",
+  "projectName": "projects/8314282005250544451",
+  "title": "Vane-Snip · 清新极简原型 (Brilliant 风格)",
+  "designSystem": {
+    "assetId": "6562252552019520260",
+    "name": "assets/6562252552019520260",
+    "displayName": "Vane-Snip Hands-On Optimism",
+    "colorMode": "LIGHT",
+    "headlineFont": "SOURCE_SERIF_4",
+    "bodyFont": "DM_SANS",
+    "roundness": "ROUND_TWELVE",
+    "primaryColor": "#29CC57",
+    "primaryTextColor": "#002107",
+    "secondaryColor": "#000000",
+    "tertiaryColor": "#EAF7F6",
+    "neutralColor": "#F5F3F1"
+  },
+  "screens": [
+    {
+      "slug": "01-capture-overlay",
+      "screenId": "bbc313f0e6a94c289e792e23d8b4cfd2",
+      "title": "Vane-Snip 桌面截图浮层与悬浮操作栏",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/01-capture-overlay.png",
+      "htmlFile": ".stitch/designs/01-capture-overlay.html",
+      "screenshotResource": "projects/8314282005250544451/files/99fa1745692e414ca410d2d58ec86604",
+      "htmlResource": "projects/8314282005250544451/files/1a3f563a51564a83ad3bee34325b943d"
+    },
+    {
+      "slug": "02-image-editor",
+      "screenId": "a4fcba04685e4998b387a0d12dd2319e",
+      "title": "Vane-Snip 图片编辑与隐私脱敏窗口",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/02-image-editor.png",
+      "htmlFile": ".stitch/designs/02-image-editor.html",
+      "screenshotResource": "projects/8314282005250544451/files/ca57d68ca9ea49c58fa54b163c5b7dea",
+      "htmlResource": "projects/8314282005250544451/files/9f7e9a34123847a088bf245f25f93682"
+    },
+    {
+      "slug": "03-ai-recognition-result",
+      "screenId": "2105d5e944eb4075abda5c628a6abf32",
+      "title": "Vane-Snip AI 识别与结构化提取结果窗口",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/03-ai-recognition-result.png",
+      "htmlFile": ".stitch/designs/03-ai-recognition-result.html",
+      "screenshotResource": "projects/8314282005250544451/files/2c443739040d4698aca8e55058aed2d6",
+      "htmlResource": "projects/8314282005250544451/files/bc622713f3b64f5ba964efbd076a4ae5"
+    },
+    {
+      "slug": "04-screenshot-translate-result",
+      "screenId": "30376732967d4df694cedf1ae7f3aa94",
+      "title": "Vane-Snip 截图翻译双栏对照窗口",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/04-screenshot-translate-result.png",
+      "htmlFile": ".stitch/designs/04-screenshot-translate-result.html",
+      "screenshotResource": "projects/8314282005250544451/files/3cb49df2176d40d4858d1470085264cf",
+      "htmlResource": "projects/8314282005250544451/files/aedb360e96504b1fa018d728abb2b1c1"
+    },
+    {
+      "slug": "05-settings-models-ocr",
+      "screenId": "f15a5156a8ab4e38878b20e8d018b0f4",
+      "title": "Vane-Snip 设置：模型与本地 OCR",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/05-settings-models-ocr.png",
+      "htmlFile": ".stitch/designs/05-settings-models-ocr.html",
+      "screenshotResource": "projects/8314282005250544451/files/a7054eefda8b4d4aa809dfed29fdd91f",
+      "htmlResource": "projects/8314282005250544451/files/acb28da8bb4a4928bc372c87c92388a9"
+    },
+    {
+      "slug": "06-settings-mcp-security",
+      "screenId": "c680f7ba1b2d4825844beebd8bd0e4c9",
+      "title": "Vane-Snip 设置：MCP 与安全",
+      "deviceType": "DESKTOP",
+      "screenshotFile": ".stitch/designs/06-settings-mcp-security.png",
+      "htmlFile": ".stitch/designs/06-settings-mcp-security.html",
+      "screenshotResource": "projects/8314282005250544451/files/8475d8f7469a4ee782fc76e2fa877ba4",
+      "htmlResource": "projects/8314282005250544451/files/bacbeda3c4c046d0a4cbe7385c9ce91b"
+    }
+  ]
+}

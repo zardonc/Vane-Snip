@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+
+<html class="light" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vane-Snip — 截图翻译</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "tertiary-fixed-dim": "#bcc9c8",
+            "primary-fixed": "#6bff84",
+            "on-secondary-fixed": "#1b1b1b",
+            "tertiary-container": "#a7b4b3",
+            "on-background": "#1b1c1b",
+            "surface-container-low": "#f5f3f1",
+            "inverse-on-surface": "#f2f0ee",
+            "inverse-primary": "#47e26a",
+            "on-primary-fixed-variant": "#00531c",
+            "tertiary-fixed": "#d8e5e4",
+            "primary-container": "#29cc57",
+            "on-surface": "#1b1c1b",
+            "on-tertiary-fixed": "#121e1d",
+            "on-primary": "#ffffff",
+            "secondary-fixed": "#e2e2e2",
+            "surface-container": "#efedeb",
+            "on-secondary-fixed-variant": "#474747",
+            "on-error-container": "#93000a",
+            "error": "#ba1a1a",
+            "error-container": "#ffdad6",
+            "surface-container-high": "#eae8e6",
+            "on-tertiary": "#ffffff",
+            "surface-container-highest": "#e4e2e0",
+            "outline": "#6d7b6a",
+            "surface-bright": "#fbf9f7",
+            "surface-container-lowest": "#ffffff",
+            "on-primary-fixed": "#002107",
+            "surface-tint": "#006e28",
+            "tertiary": "#546160",
+            "primary": "#006e28",
+            "surface-variant": "#e4e2e0",
+            "on-tertiary-container": "#3b4646",
+            "surface": "#fbf9f7",
+            "primary-fixed-dim": "#47e26a",
+            "outline-variant": "#bccbb8",
+            "on-secondary-container": "#646464",
+            "on-primary-container": "#00501b",
+            "background": "#fbf9f7",
+            "on-surface-variant": "#3d4a3c",
+            "inverse-surface": "#30302f",
+            "secondary-container": "#e2e2e2",
+            "on-error": "#ffffff",
+            "on-tertiary-fixed-variant": "#3d4949",
+            "surface-dim": "#dbdad8",
+            "secondary-fixed-dim": "#c6c6c6",
+            "on-secondary": "#ffffff",
+            "secondary": "#5e5e5e"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {},
+          "fontFamily": {
+            "headline": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\""
+            ],
+            "display": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\""
+            ],
+            "body": [
+              "DM Sans",
+              "\"Noto Sans SC\""
+            ],
+            "label": [
+              "DM Sans",
+              "\"Noto Sans SC\""
+            ],
+            "mono": [
+              "\"JetBrains Mono\"",
+              "monospace"
+            ]
+          },
+          "fontSize": {}
+        },
+      },
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+    body {
+      font-family: "DM Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col bg-surface-container-lowest text-on-surface select-none">
+<!-- 1. Single Calm Pure White Top Header (56px height) -->
+<header class="h-[56px] shrink-0 px-5 bg-surface-container-lowest border-b border-outline-variant/40 flex items-center justify-between">
+<!-- Left side -->
+<div class="flex items-center gap-3.5">
+<div class="flex items-center gap-2.5">
+<span aria-hidden="true" class="w-2.5 h-2.5 rounded-full bg-primary-container inline-block"></span>
+<h1 class="font-headline font-medium text-[18px] tracking-tight text-on-surface">截图翻译</h1>
+</div>
+<div aria-hidden="true" class="h-4 w-px bg-outline-variant/40 mx-0.5"></div>
+<!-- Warm-oatmeal language switcher pill -->
+<button class="bg-surface-container-low hover:bg-surface-container text-on-surface rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 active:scale-95" id="lang-switch-btn" type="button">
+<span>英语</span>
+<span class="text-on-secondary-container text-xs">⇄</span>
+<span>简体中文</span>
+</button>
+<!-- Soft ice-blue dropdown pill -->
+<button class="bg-tertiary-fixed/60 hover:bg-tertiary-fixed text-on-tertiary-fixed-variant rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1 active:scale-95" type="button">
+<span>DeepL</span>
+<span class="text-[11px] opacity-80">▾</span>
+</button>
+</div>
+<!-- Right side -->
+<div class="flex items-center gap-2.5">
+<!-- Quiet white outlined "原图" toggle pill -->
+<button class="bg-surface-container-lowest hover:bg-surface-container-low border border-outline-variant/60 text-on-surface rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-all duration-150 active:scale-95" id="raw-img-btn" type="button">
+        原图
+      </button>
+<!-- Buoyant Action Green primary capsule "复制译文" -->
+<button class="bg-primary-container hover:brightness-95 rounded-full px-4 py-1.5 text-[13px] shadow-sm transition-all duration-150 active:scale-95 text-on-primary-fixed font-semibold" id="copy-trans-btn" type="button">
+        复制译文
+      </button>
+<!-- Active solid-black Showcase Tab pill "已钉住" -->
+<button class="bg-on-surface text-surface-container-lowest rounded-full px-3.5 py-1.5 text-[13px] font-medium flex items-center gap-1.5 transition-all duration-150 active:scale-95" id="pin-btn" type="button">
+<span class="material-symbols-outlined text-[15px]" style="font-variation-settings: 'FILL' 1;">push_pin</span>
+<span>已钉住</span>
+</button>
+<!-- Standard Windows window buttons -->
+<div class="flex items-center ml-2 pl-2 border-l border-outline-variant/40 gap-1">
+<button aria-label="最小化" class="w-8 h-8 rounded-full hover:bg-surface-container-low text-on-secondary-container hover:text-on-surface flex items-center justify-center transition-colors" type="button">
+<span class="material-symbols-outlined text-[17px]">remove</span>
+</button>
+<button aria-label="最大化" class="w-8 h-8 rounded-full hover:bg-surface-container-low text-on-secondary-container hover:text-on-surface flex items-center justify-center transition-colors" type="button">
+<span class="material-symbols-outlined text-[15px]">check_box_outline_blank</span>
+</button>
+<button aria-label="关闭" class="w-8 h-8 rounded-full hover:bg-error-container hover:text-on-error-container text-on-secondary-container flex items-center justify-center transition-colors" type="button">
+<span class="material-symbols-outlined text-[17px]">close</span>
+</button>
+</div>
+</div>
+</header>
+<!-- 2. Spacious Baseline-Locked Two-Column Reading Workspace -->
+<main class="flex-1 min-h-0 p-6 flex items-stretch gap-3 bg-surface-container-lowest">
+<!-- Left Column: Pure White Card (Editable OCR Source) -->
+<section class="flex-1 min-w-0 bg-surface-container-lowest border border-outline-variant/50 rounded-[24px] p-6 flex flex-col justify-between">
+<div>
+<!-- Minimal header line -->
+<div class="flex items-center justify-between h-8 mb-6">
+<span class="text-[13px] font-medium text-on-secondary-container">识别原文 · 可直接修改</span>
+<span class="bg-primary-fixed/25 text-primary rounded-full px-3 py-1 text-[12px] font-medium font-mono tracking-tight">
+            PP-OCRv5 本地离线 · 94 ms
+          </span>
+</div>
+<!-- Three clean, legible English paragraphs -->
+<div class="space-y-4 text-[15px] leading-[1.6] text-on-surface select-text">
+<p class="px-4 py-2 rounded-2xl">
+            Vane-Snip captures desktop regions through Rust bindings to <code class="font-mono text-[13px] bg-surface-container-low px-1.5 py-0.5 rounded">Windows.Graphics.Capture</code>, ensuring hardware-accelerated frame acquisition without blocking the compositor thread.
+          </p>
+<!-- Paragraph 2: Soft Demonstration Peach highlight card -->
+<div class="rounded-2xl p-4 bg-error-container/30 border border-error/15 transition-colors">
+<p class="outline-none" contenteditable="true" spellcheck="false">
+              Each capture session resolves per-monitor DPI awareness (V2) dynamically, mapping physical pixel coordinates to logical display bounds so crisp text regions remain aligned across mixed-scaling monitors.
+            </p>
+</div>
+<p class="px-4 py-2 rounded-2xl">
+            Once optical character recognition completes, transient staging textures and GPU-side VRAM buffers are released immediately via zero-copy drop guards, leaving zero persistent disk artifacts.
+          </p>
+</div>
+</div>
+<!-- Quiet bottom inline prompt inside left card -->
+<div class="flex items-center justify-between pt-4 mt-4 border-t border-outline-variant/25">
+<span class="text-[13px] text-on-secondary-container">原文已微调</span>
+<button class="bg-on-surface hover:opacity-90 text-surface-container-lowest rounded-full px-3.5 py-1.5 text-[12px] font-medium flex items-center gap-1.5 transition-all active:scale-95" id="retranslate-btn" type="button">
+<span>重译</span>
+<span class="font-mono text-[11px] opacity-75">(Ctrl+Enter)</span>
+</button>
+</div>
+</section>
+<!-- Subtle Center Vertical Resize Grip -->
+<div aria-hidden="true" class="w-3 shrink-0 flex items-center justify-center cursor-col-resize group" title="拖动调整分栏比例">
+<div class="w-1 h-12 rounded-full bg-outline-variant/40 group-hover:bg-outline-variant transition-colors"></div>
+</div>
+<!-- Right Column: Airy Reassurance Aqua Rounded Stage (Translated Output) -->
+<section class="flex-1 min-w-0 bg-tertiary-fixed/40 border border-outline-variant/50 rounded-[24px] p-6 flex flex-col justify-between">
+<div>
+<!-- Minimal header line aligned on EXACT same horizontal baseline -->
+<div class="flex items-center justify-between h-8 mb-6">
+<span class="text-[13px] font-medium text-on-tertiary-fixed-variant">简体中文译文</span>
+<span class="bg-surface-container-lowest text-on-tertiary-fixed-variant border border-outline-variant/40 rounded-full px-3 py-1 text-[12px] font-medium font-mono tracking-tight">
+            DeepL 远程 · 310 ms
+          </span>
+</div>
+<!-- Three clean Simplified Chinese paragraphs aligned on EXACT same horizontal baselines -->
+<div class="space-y-4 text-[15px] leading-[1.6] text-on-surface select-text">
+<p class="px-4 py-2 rounded-2xl">
+            Vane-Snip 通过 Rust 绑定调用 <code class="font-mono text-[13px] bg-surface-container-lowest/80 px-1.5 py-0.5 rounded">Windows.Graphics.Capture</code> 捕获桌面区域，在不阻塞合成器线程的前提下实现硬件加速的帧采集。
+          </p>
+<!-- Paragraph 2: Crisp Pure White rounded highlight card inside aqua stage -->
+<div class="rounded-2xl p-4 bg-surface-container-lowest border border-outline-variant/40 transition-colors">
+<p>
+              每次截图会话都会动态解析每显示器 DPI 感知（V2），将物理像素坐标精确映射至逻辑显示边界，从而确保跨不同缩放比例显示器时文字区域依然清晰对齐。
+            </p>
+</div>
+<p class="px-4 py-2 rounded-2xl">
+            光学字符识别完成后，临时暂存纹理与 GPU 侧显存缓冲区会通过零拷贝析构守卫立即释放，不在磁盘上留下任何持久化残留文件。
+          </p>
+</div>
+</div>
+<!-- Quiet bottom-right inline text link -->
+<div class="flex items-center justify-end pt-4 mt-4 border-t border-outline-variant/25">
+<button class="text-[13px] font-medium text-on-tertiary-fixed-variant hover:text-on-surface transition-colors" id="copy-bilingual-btn" type="button">
+          复制双语对照
+        </button>
+</div>
+</section>
+</main>
+<!-- 3. Quiet Single-Line Footer -->
+<footer class="h-9 shrink-0 px-6 bg-surface-container-lowest flex items-center justify-center">
+<p class="text-[12px] text-secondary">
+      图像与译文仅保存在内存中，关闭即清空
+    </p>
+</footer>
+<script>
+    const copyTransBtn = document.getElementById('copy-trans-btn');
+    copyTransBtn.addEventListener('click', () => {
+      const original = copyTransBtn.textContent;
+      copyTransBtn.textContent = '已复制 ✓';
+      setTimeout(() => {
+        copyTransBtn.textContent = original;
+      }, 1400);
+    });
+
+    const copyBilingualBtn = document.getElementById('copy-bilingual-btn');
+    copyBilingualBtn.addEventListener('click', () => {
+      const original = copyBilingualBtn.textContent;
+      copyBilingualBtn.textContent = '已复制双语对照 ✓';
+      setTimeout(() => {
+        copyBilingualBtn.textContent = original;
+      }, 1400);
+    });
+
+    const rawImgBtn = document.getElementById('raw-img-btn');
+    rawImgBtn.addEventListener('click', () => {
+      rawImgBtn.classList.toggle('bg-surface-container-low');
+      rawImgBtn.classList.toggle('border-on-surface');
+    });
+  </script>
+</body></html>

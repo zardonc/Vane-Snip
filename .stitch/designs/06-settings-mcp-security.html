@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vane-Snip — 内置 MCP 服务与安全</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface": "#fbf9f7",
+            "on-tertiary-container": "#3b4646",
+            "on-primary": "#ffffff",
+            "on-tertiary-fixed": "#121e1d",
+            "on-secondary": "#ffffff",
+            "on-primary-container": "#00501b",
+            "on-secondary-fixed-variant": "#474747",
+            "secondary-fixed": "#e2e2e2",
+            "on-primary-fixed-variant": "#00531c",
+            "inverse-primary": "#47e26a",
+            "on-surface": "#1b1c1b",
+            "primary-container": "#29cc57",
+            "surface-container-high": "#eae8e6",
+            "primary": "#006e28",
+            "outline": "#6d7b6a",
+            "on-error": "#ffffff",
+            "on-error-container": "#93000a",
+            "tertiary-fixed-dim": "#bcc9c8",
+            "outline-variant": "#bccbb8",
+            "tertiary-fixed": "#d8e5e4",
+            "secondary-container": "#e2e2e2",
+            "error-container": "#ffdad6",
+            "secondary-fixed-dim": "#c6c6c6",
+            "surface-container-low": "#f5f3f1",
+            "surface-container": "#efedeb",
+            "on-tertiary-fixed-variant": "#3d4949",
+            "inverse-surface": "#30302f",
+            "primary-fixed": "#6bff84",
+            "secondary": "#5e5e5e",
+            "surface-container-lowest": "#ffffff",
+            "surface-variant": "#e4e2e0",
+            "surface-bright": "#fbf9f7",
+            "on-primary-fixed": "#002107",
+            "background": "#fbf9f7",
+            "on-tertiary": "#ffffff",
+            "on-secondary-fixed": "#1b1b1b",
+            "surface-container-highest": "#e4e2e0",
+            "on-secondary-container": "#646464",
+            "on-surface-variant": "#3d4a3c",
+            "error": "#ba1a1a",
+            "tertiary-container": "#a7b4b3",
+            "surface-tint": "#006e28",
+            "inverse-on-surface": "#f2f0ee",
+            "surface-dim": "#dbdad8",
+            "primary-fixed-dim": "#47e26a",
+            "tertiary": "#546160",
+            "on-background": "#1b1c1b"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {},
+          "fontFamily": {
+            "headline": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "display": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "body": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "label": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "mono": [
+              "\"JetBrains Mono\"",
+              "monospace"
+            ]
+          },
+          "fontSize": {}
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      font-family: "DM Sans", "Noto Sans SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden bg-surface-container-lowest text-on-surface flex flex-col select-none">
+<!-- 1. Clean Top Window Bar (48px, pure white surface) -->
+<header class="h-12 shrink-0 bg-surface-container-lowest border-b border-outline-variant/40 px-4 flex items-center justify-between">
+<!-- Left: fresh green Vane-Snip dot, crisp title "Vane-Snip", quiet caption "便携模式" -->
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-primary-container inline-block"></span>
+<span class="font-semibold tracking-tight text-on-surface text-[14px] font-sans">Vane-Snip</span>
+<span class="text-xs text-secondary font-normal pl-0.5">便携模式</span>
+</div>
+<!-- Right: minimal warm-oatmeal pill ("浅色 · 中文 ▾") and standard Windows controls -->
+<div class="flex items-center gap-2">
+<button class="bg-surface-container-low hover:bg-surface-container text-on-surface text-xs font-medium px-3 py-1.5 rounded-full transition-colors flex items-center gap-1" type="button">
+<span>浅色 · 中文</span>
+<span class="text-secondary text-[10px] leading-none">▾</span>
+</button>
+<div class="flex items-center ml-1">
+<button aria-label="最小化" class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors" type="button">
+<span class="material-symbols-outlined text-[18px]">remove</span>
+</button>
+<button aria-label="最大化" class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors" type="button">
+<span class="material-symbols-outlined text-[16px]">crop_square</span>
+</button>
+<button aria-label="关闭" class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-error-container hover:text-on-error-container transition-colors" type="button">
+<span class="material-symbols-outlined text-[18px]">close</span>
+</button>
+</div>
+</div>
+</header>
+<!-- 2. Two-Column Desktop Shell -->
+<div class="flex-1 flex min-h-0">
+<!-- Left Calm Navigation Rail (220px, pure white with thin neutral right border) -->
+<aside class="w-[220px] shrink-0 bg-surface-container-lowest border-r border-outline-variant/40 flex flex-col justify-between p-4">
+<div class="space-y-5">
+<!-- Top single buoyant Action Green pill CTA -->
+<button class="w-full bg-primary-container hover:opacity-95 active:scale-[0.98] rounded-full px-3.5 py-2.5 shadow-sm transition-all flex items-center justify-between whitespace-nowrap text-[#002107]" type="button">
+<span class="flex items-center gap-1.5 text-xs font-semibold">
+<span class="material-symbols-outlined text-[16px]">crop_free</span>
+<span>立即截图</span>
+</span>
+<span class="font-mono text-[10px] bg-on-primary/15 px-1.5 py-0.5 rounded-full text-[#003912]">Ctrl+Shift+A</span>
+</button>
+<!-- Clean 5-item single-line vertical menu -->
+<nav aria-label="设置导航" class="space-y-1">
+<a class="flex items-center px-3.5 py-2 rounded-full text-sm font-medium text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors whitespace-nowrap" href="#">
+            常规与快捷键
+          </a>
+<a class="flex items-center px-3.5 py-2 rounded-full text-sm font-medium text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors whitespace-nowrap" href="#">
+            模型与本地 OCR
+          </a>
+<a class="flex items-center px-3.5 py-2 rounded-full text-sm font-medium text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors whitespace-nowrap" href="#">
+            识别提示词
+          </a>
+<a class="flex items-center px-3.5 py-2 rounded-full text-sm font-medium text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors whitespace-nowrap" href="#">
+            翻译偏好
+          </a>
+<a aria-current="page" class="flex items-center px-3.5 py-2 rounded-full text-sm font-medium bg-on-surface text-surface-container-lowest transition-colors whitespace-nowrap" href="#">
+            MCP 与安全
+          </a>
+</nav>
+</div>
+<!-- Quiet bottom footer -->
+<div class="px-2 pt-3 text-[11px] tracking-tight text-secondary">
+        零内置模型 · 64 位 · MIT
+      </div>
+</aside>
+<!-- Right Spacious Content Canvas (Pure White ground, padding 32px, max-width 960px) -->
+<main class="flex-1 bg-surface-container-lowest overflow-y-auto px-8 py-6">
+<div class="max-w-[960px] mx-auto space-y-5">
+<!-- Top heading row -->
+<div class="flex items-center justify-between gap-4">
+<div>
+<h1 class="font-headline font-medium text-on-surface tracking-tight leading-tight text-[28px]">内置 MCP 服务</h1>
+<p class="text-[13px] text-secondary mt-1">出厂默认关闭 · 仅限本机 127.0.0.1 回环，兼容 MCP 2026-07-28 / 2025-11-25</p>
+</div>
+<!-- Master Toggle Switch (Action Green ON) -->
+<button aria-checked="true" aria-label="启用内置 MCP 服务" class="mcp-toggle relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full bg-primary-container p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-6 w-6 translate-x-5 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+<!-- Panel 1: Clean Black Ink contrast band, rounded 28px -->
+<section class="bg-on-surface text-surface-container-lowest rounded-[28px] px-7 py-5 flex flex-col md:flex-row md:items-center justify-between gap-6">
+<!-- Left side: concise monospace connection readout -->
+<div class="space-y-2.5">
+<div class="flex flex-wrap items-center gap-2.5 text-[13px]">
+<span class="text-surface-variant/75 w-20 shrink-0">HTTP 端点</span>
+<code class="font-mono text-surface-container-lowest">http://127.0.0.1:19420/mcp</code>
+<span class="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-primary-container/20 text-primary-fixed">Host / Origin 校验</span>
+</div>
+<div class="flex flex-wrap items-center gap-2.5 text-[13px]">
+<span class="text-surface-variant/75 w-20 shrink-0">Stdio 代理</span>
+<code class="font-mono text-surface-container-lowest">vane-snip.exe --mcp-stdio</code>
+<span class="text-xs text-surface-variant/70">单实例转发 · 零重复图标</span>
+</div>
+<div class="flex flex-wrap items-center gap-2.5 text-[13px]">
+<span class="text-surface-variant/75 w-20 shrink-0">访问令牌</span>
+<code class="font-mono text-surface-container-lowest" id="mcp-token">vs_mcp_••••••••9a4f</code>
+<button class="text-xs text-primary-fixed hover:underline font-medium ml-1" id="refresh-token-btn" type="button">刷新</button>
+</div>
+</div>
+<!-- Right side: ONE prominent buoyant reversed Pure White Pill primary CTA -->
+<div class="flex flex-col items-start md:items-end shrink-0">
+<button class="bg-surface-container-lowest hover:bg-surface-container-low active:scale-[0.98] text-on-surface rounded-full px-5 py-2.5 text-sm font-medium transition-all shadow-sm flex items-center gap-1.5" id="copy-json-btn" type="button">
+<span id="copy-json-label">复制宿主配置 JSON</span>
+<span class="text-xs opacity-70">▾</span>
+</button>
+<span class="text-[11px] text-surface-variant/70 mt-2">支持 T3 Code · Claude · Cursor · Zed</span>
+</div>
+</section>
+<!-- Panel 2: Airy Reassurance Aqua rounded privacy band, rounded 28px -->
+<section class="bg-tertiary-fixed/40 border border-outline-variant/40 rounded-[28px] px-7 py-5">
+<!-- Header line -->
+<div class="flex flex-wrap items-baseline justify-between gap-2 pb-3 border-b border-outline-variant/35">
+<h2 class="font-headline font-medium text-lg text-on-surface">工具分级授权</h2>
+<span class="text-xs text-on-tertiary-container">仅接收 Base64 图片，严禁读取任意本地路径</span>
+</div>
+<!-- Five super-clean, roomy permission rows separated by crisp hairlines -->
+<div class="divide-y divide-outline-variant/30">
+<!-- Row 1: interactive_snip (ON) -->
+<div class="py-3 flex items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-3 min-w-0">
+<code class="font-mono text-[13px] font-medium text-on-surface w-44 shrink-0">interactive_snip</code>
+<span class="text-[13px] text-on-surface-variant">手动框选截图（可先打码）后返回</span>
+</div>
+<div class="flex items-center gap-3.5 shrink-0">
+<span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-surface-container-lowest border border-outline-variant/60 text-tertiary">人工确认</span>
+<button aria-checked="true" aria-label="interactive_snip" class="mcp-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-primary-container p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+</div>
+<!-- Row 2: ocr_image (ON) -->
+<div class="py-3 flex items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-3 min-w-0">
+<code class="font-mono text-[13px] font-medium text-on-surface w-44 shrink-0">ocr_image</code>
+<span class="text-[13px] text-on-surface-variant">对传入图片执行本地离线 OCR</span>
+</div>
+<div class="flex items-center gap-3.5 shrink-0">
+<span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-primary-fixed/35 text-primary">本地离线</span>
+<button aria-checked="true" aria-label="ocr_image" class="mcp-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-primary-container p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+</div>
+<!-- Row 3: decode_qr (ON) -->
+<div class="py-3 flex items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-3 min-w-0">
+<code class="font-mono text-[13px] font-medium text-on-surface w-44 shrink-0">decode_qr</code>
+<span class="text-[13px] text-on-surface-variant">本地解析传入图片中的二维码</span>
+</div>
+<div class="flex items-center gap-3.5 shrink-0">
+<span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-primary-fixed/35 text-primary">本地离线</span>
+<button aria-checked="true" aria-label="decode_qr" class="mcp-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-primary-container p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+</div>
+<!-- Row 4: capture_screen (OFF) -->
+<div class="py-3 flex items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-3 min-w-0">
+<code class="font-mono text-[13px] font-medium text-on-surface w-44 shrink-0">capture_screen</code>
+<span class="text-[13px] text-on-surface-variant">后台静默截取全屏或指定窗口</span>
+</div>
+<div class="flex items-center gap-3.5 shrink-0">
+<span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-error-container text-on-error-container">高敏 · 托盘提醒</span>
+<button aria-checked="false" aria-label="capture_screen" class="mcp-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-outline p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 translate-x-0 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+</div>
+<!-- Row 5: recognize_with_preset (OFF) -->
+<div class="py-3 flex items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-3 min-w-0">
+<code class="font-mono text-[13px] font-medium text-on-surface w-44 shrink-0">recognize_with_preset</code>
+<span class="text-[13px] text-on-surface-variant">调用已配置的外部付费视觉模型</span>
+</div>
+<div class="flex items-center gap-3.5 shrink-0">
+<span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-error-container text-on-error-container">高敏 · 外发付费</span>
+<button aria-checked="false" aria-label="recognize_with_preset" class="mcp-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full bg-outline p-0.5 transition-colors duration-200 ease-in-out focus:outline-none" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 translate-x-0 rounded-full bg-surface-container-lowest shadow-sm transition duration-200 ease-in-out"></span>
+</button>
+</div>
+</div>
+</div>
+</section>
+</div>
+</main>
+</div>
+<script>
+    document.querySelectorAll('.mcp-toggle').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const isChecked = btn.getAttribute('aria-checked') === 'true';
+        const nextState = !isChecked;
+        btn.setAttribute('aria-checked', String(nextState));
+        const thumb = btn.querySelector('span');
+        const isLarge = btn.classList.contains('w-12');
+        if (nextState) {
+          btn.classList.remove('bg-outline');
+          btn.classList.add('bg-primary-container');
+          thumb.classList.remove('translate-x-0');
+          thumb.classList.add(isLarge ? 'translate-x-5' : 'translate-x-5');
+        } else {
+          btn.classList.remove('bg-primary-container');
+          btn.classList.add('bg-outline');
+          thumb.classList.remove('translate-x-5');
+          thumb.classList.add('translate-x-0');
+        }
+      });
+    });
+
+    const refreshBtn = document.getElementById('refresh-token-btn');
+    const tokenEl = document.getElementById('mcp-token');
+    if (refreshBtn && tokenEl) {
+      refreshBtn.addEventListener('click', () => {
+        const suffix = Math.random().toString(16).substring(2, 6);
+        tokenEl.textContent = `vs_mcp_••••••••${suffix}`;
+      });
+    }
+
+    const copyBtn = document.getElementById('copy-json-btn');
+    const copyLabel = document.getElementById('copy-json-label');
+    if (copyBtn && copyLabel) {
+      copyBtn.addEventListener('click', () => {
+        const original = copyLabel.textContent;
+        copyLabel.textContent = '已复制宿主配置 ✓';
+        setTimeout(() => {
+          copyLabel.textContent = original;
+        }, 1800);
+      });
+    }
+  </script>
+</body></html>

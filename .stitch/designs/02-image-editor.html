@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vane-Snip — 图片编辑</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-secondary-container": "#646464",
+            "surface-variant": "#e4e2e0",
+            "on-tertiary-fixed": "#121e1d",
+            "on-primary": "#ffffff",
+            "secondary-fixed": "#e2e2e2",
+            "surface-container-highest": "#e4e2e0",
+            "primary": "#006e28",
+            "tertiary-fixed-dim": "#bcc9c8",
+            "inverse-surface": "#30302f",
+            "on-primary-fixed": "#002107",
+            "surface-container-lowest": "#ffffff",
+            "primary-container": "#29cc57",
+            "on-tertiary-container": "#3b4646",
+            "inverse-on-surface": "#f2f0ee",
+            "on-secondary-fixed": "#1b1b1b",
+            "secondary-fixed-dim": "#c6c6c6",
+            "on-primary-container": "#00501b",
+            "secondary-container": "#e2e2e2",
+            "on-surface-variant": "#3d4a3c",
+            "surface-bright": "#fbf9f7",
+            "outline": "#6d7b6a",
+            "on-error-container": "#93000a",
+            "background": "#fbf9f7",
+            "surface-container": "#efedeb",
+            "on-secondary": "#ffffff",
+            "tertiary": "#546160",
+            "surface-tint": "#006e28",
+            "surface": "#fbf9f7",
+            "on-surface": "#1b1c1b",
+            "surface-container-low": "#f5f3f1",
+            "surface-dim": "#dbdad8",
+            "secondary": "#5e5e5e",
+            "on-background": "#1b1c1b",
+            "error-container": "#ffdad6",
+            "tertiary-container": "#a7b4b3",
+            "on-secondary-fixed-variant": "#474747",
+            "on-primary-fixed-variant": "#00531c",
+            "on-tertiary-fixed-variant": "#3d4949",
+            "inverse-primary": "#47e26a",
+            "tertiary-fixed": "#d8e5e4",
+            "primary-fixed": "#6bff84",
+            "on-tertiary": "#ffffff",
+            "error": "#ba1a1a",
+            "primary-fixed-dim": "#47e26a",
+            "outline-variant": "#bccbb8",
+            "on-error": "#ffffff",
+            "surface-container-high": "#eae8e6"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {},
+          "fontFamily": {
+            "headline": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "display": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "body": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "label": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "mono": [
+              "\"JetBrains Mono\"",
+              "monospace"
+            ]
+          },
+          "fontSize": {}
+        },
+      },
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+    .isometric-floor {
+      background-image:
+        linear-gradient(30deg, rgba(109, 123, 106, 0.08) 12%, transparent 12.5%, transparent 87%, rgba(109, 123, 106, 0.08) 87.5%, rgba(109, 123, 106, 0.08)),
+        linear-gradient(150deg, rgba(109, 123, 106, 0.08) 12%, transparent 12.5%, transparent 87%, rgba(109, 123, 106, 0.08) 87.5%, rgba(109, 123, 106, 0.08)),
+        linear-gradient(30deg, rgba(109, 123, 106, 0.08) 12%, transparent 12.5%, transparent 87%, rgba(109, 123, 106, 0.08) 87.5%, rgba(109, 123, 106, 0.08)),
+        linear-gradient(150deg, rgba(109, 123, 106, 0.08) 12%, transparent 12.5%, transparent 87%, rgba(109, 123, 106, 0.08) 87.5%, rgba(109, 123, 106, 0.08));
+      background-size: 40px 70px;
+      background-position: 0 0, 0 0, 20px 35px, 20px 35px;
+      mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.35) 45%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.35) 45%, transparent 100%);
+    }
+    .mosaic-grid {
+      background-image:
+        repeating-conic-gradient(rgba(255, 255, 255, 0.16) 0% 25%, rgba(27, 28, 27, 0.32) 0% 50%);
+      background-size: 10px 10px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden bg-surface-container-low text-on-surface font-body flex flex-col select-none antialiased">
+<header class="h-[56px] shrink-0 bg-surface-container-lowest border-b border-surface-variant flex items-center justify-between pl-5 pr-2 z-30">
+<div class="flex items-center gap-3">
+<span aria-hidden="true" class="w-2.5 h-2.5 rounded-full bg-primary-container shrink-0"></span>
+<h1 class="font-headline font-medium text-[18px] leading-none text-on-surface tracking-tight">图片编辑</h1>
+<span class="inline-flex items-center px-3 py-1 rounded-full bg-tertiary-fixed/60 text-on-tertiary-fixed-variant text-[12px] font-mono tracking-tight border border-outline-variant/40">
+        1280 × 768 · 无痕内存
+      </span>
+</div>
+<div class="flex items-center gap-2">
+<button class="inline-flex items-center justify-center px-4 py-1.5 rounded-full bg-surface-container-lowest border border-surface-variant text-on-surface text-[13px] font-medium hover:bg-surface-container-low active:scale-95 transition-all" id="copy-btn" type="button">
+        复制
+      </button>
+<div class="relative">
+<button class="inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-surface-container-lowest border border-surface-variant text-on-surface text-[13px] font-medium hover:bg-surface-container-low active:scale-95 transition-all" id="export-btn" type="button">
+<span>导出</span>
+<span class="text-[11px] text-secondary">▾</span>
+</button>
+<div class="hidden absolute right-0 mt-2 w-44 rounded-xl bg-surface-container-lowest border border-surface-variant shadow-lg py-1.5 z-50" id="export-menu">
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">保存为 PNG</button>
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">保存为 WebP</button>
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">发送到钉图</button>
+</div>
+</div>
+<div class="relative">
+<button class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary-container text-[13px] shadow-sm hover:brightness-95 active:scale-95 transition-all text-on-primary-fixed font-semibold" id="ocr-btn" type="button">
+<span>脱敏并识别</span>
+<span class="text-[11px] opacity-90">▾</span>
+</button>
+<div class="hidden absolute right-0 mt-2 w-52 rounded-xl bg-surface-container-lowest border border-surface-variant shadow-lg py-1.5 z-50" id="ocr-menu">
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">本地离线 OCR 识别</button>
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">智能提取为 Markdown</button>
+<button class="w-full text-left px-3.5 py-2 text-[13px] text-on-surface hover:bg-surface-container-low transition-colors" type="button">送模翻译（已烤入马赛克）</button>
+</div>
+</div>
+<div class="h-4 w-px bg-surface-variant mx-1"></div>
+<button aria-label="钉住" aria-pressed="false" class="w-8 h-8 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors" id="pin-btn" title="钉住" type="button">
+<span class="material-symbols-outlined text-[18px]">push_pin</span>
+</button>
+<div class="flex items-center ml-1">
+<button aria-label="最小化" class="w-10 h-10 inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors rounded-lg" type="button">
+<span class="material-symbols-outlined text-[18px]">remove</span>
+</button>
+<button aria-label="最大化" class="w-10 h-10 inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors rounded-lg" type="button">
+<span class="material-symbols-outlined text-[16px]">crop_square</span>
+</button>
+<button aria-label="关闭" class="w-10 h-10 inline-flex items-center justify-center text-secondary hover:bg-error-container hover:text-on-error-container transition-colors rounded-lg" type="button">
+<span class="material-symbols-outlined text-[18px]">close</span>
+</button>
+</div>
+</div>
+</header>
+<main class="relative flex-1 bg-surface-container-low flex flex-col items-center justify-center overflow-hidden px-8 pb-24 pt-6">
+<div class="isometric-floor pointer-events-none absolute inset-x-0 bottom-0 h-56 z-0"></div>
+<div class="relative z-10 w-full max-w-[780px] rounded-2xl bg-inverse-surface text-inverse-on-surface shadow-xl border border-on-surface/10 overflow-visible">
+<div class="h-10 px-4 flex items-center justify-between border-b border-on-primary/10 bg-on-surface/40 rounded-t-2xl">
+<div class="flex items-center gap-2.5">
+<span aria-hidden="true" class="w-2.5 h-2.5 rounded-full bg-primary-container"></span>
+<span class="font-mono text-[12px] text-inverse-on-surface/80 tracking-tight">Windows Terminal — api-gateway-proxy.exe</span>
+</div>
+<span class="font-mono text-[11px] text-inverse-on-surface/50">127.0.0.1:8080</span>
+</div>
+<div class="p-5 font-mono text-[13px] leading-relaxed space-y-2.5 relative">
+<div class="flex items-center justify-between px-3 py-1.5 rounded-lg text-inverse-on-surface/80">
+<div class="flex items-center gap-3">
+<span class="text-inverse-on-surface/40">10:42:08.114</span>
+<span class="px-2 py-0.5 rounded bg-primary-container/15 text-inverse-primary text-[11px] font-medium">200 OK</span>
+<span>GET /v1/models</span>
+</div>
+<span class="text-inverse-on-surface/45 text-[12px]">18ms</span>
+</div>
+<div class="flex items-center justify-between px-3 py-1.5 rounded-lg text-inverse-on-surface/80">
+<div class="flex items-center gap-3">
+<span class="text-inverse-on-surface/40">10:42:09.402</span>
+<span class="px-2 py-0.5 rounded bg-primary-container/15 text-inverse-primary text-[11px] font-medium">200 OK</span>
+<span>POST /v1/chat/completions</span>
+</div>
+<span class="text-inverse-on-surface/45 text-[12px]">642ms</span>
+</div>
+<div class="relative flex items-center justify-between px-3 py-2 rounded-lg bg-error/15 text-inverse-on-surface">
+<div class="flex items-center gap-3">
+<span class="text-inverse-on-surface/50">10:42:10.019</span>
+<span class="px-2 py-0.5 rounded bg-error-container text-on-error-container text-[11px] font-medium">429 Too Many Requests</span>
+<span>POST /v1/embeddings</span>
+</div>
+<span class="text-inverse-on-surface/60 text-[12px]">retry-after: 12s</span>
+<div class="pointer-events-none absolute -inset-1 border-2 border-primary-container rounded-lg shadow-sm">
+<span class="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container rounded-sm"></span>
+<span class="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container rounded-sm"></span>
+<span class="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container rounded-sm"></span>
+<span class="absolute -bottom-1.5 -right-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container rounded-sm"></span>
+</div>
+</div>
+<div class="relative h-7 flex items-center justify-end pr-8">
+<div class="flex items-center gap-2 translate-y-1">
+<svg class="text-primary-container shrink-0 -mt-3" fill="none" height="24" viewbox="0 0 42 24" width="42">
+<path d="M2 2C12 2 18 14 38 16" stroke="currentColor" stroke-linecap="round" stroke-width="2"></path>
+<path d="M33 11L39 16L32 20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<div class="px-3.5 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-[12px] font-medium shadow-md border border-primary-container/60 whitespace-nowrap">
+              核查限流重试间隔
+            </div>
+</div>
+</div>
+<div class="relative flex items-center justify-between px-3 py-2 rounded-lg bg-on-surface/50 text-inverse-on-surface/85 overflow-hidden">
+<div class="flex items-center gap-3">
+<span class="text-inverse-on-surface/40">10:42:10.021</span>
+<span class="text-inverse-on-surface/70">Authorization:</span>
+<span>Bearer sk-proj-9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c</span>
+</div>
+<div class="mosaic-grid absolute inset-0 flex items-center justify-center rounded-lg border border-on-primary/20">
+<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-on-surface text-on-primary font-body text-[11px] font-medium shadow-md border border-on-primary/15">
+<span class="material-symbols-outlined text-[13px] text-primary-container">lock</span>
+              马赛克已锁定
+            </span>
+</div>
+</div>
+<div class="flex items-center justify-between px-3 py-1.5 rounded-lg text-inverse-on-surface/65">
+<div class="flex items-center gap-3">
+<span class="text-inverse-on-surface/40">10:42:11.885</span>
+<span class="px-2 py-0.5 rounded bg-primary-container/15 text-inverse-primary text-[11px] font-medium">200 OK</span>
+<span>POST /v1/chat/completions</span>
+</div>
+<span class="text-inverse-on-surface/45 text-[12px]">510ms</span>
+</div>
+</div>
+</div>
+<div class="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2.5">
+<div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface-container-lowest border border-surface-variant shadow-lg">
+<button aria-label="选择" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center bg-on-surface text-on-primary transition-all" data-tool="选择" title="选择" type="button">
+<span class="material-symbols-outlined text-[18px]">arrow_selector_tool</span>
+</button>
+<button aria-label="方框" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-all" data-tool="方框" title="方框" type="button">
+<span class="material-symbols-outlined text-[18px]">crop_din</span>
+</button>
+<button aria-label="箭头" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-all" data-tool="箭头" title="箭头" type="button">
+<span class="material-symbols-outlined text-[18px]">north_east</span>
+</button>
+<button aria-label="高亮" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-all" data-tool="高亮" title="高亮" type="button">
+<span class="material-symbols-outlined text-[18px]">ink_highlighter</span>
+</button>
+<button aria-label="文字" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-all" data-tool="文字" title="文字" type="button">
+<span class="material-symbols-outlined text-[18px]">title</span>
+</button>
+<button aria-label="马赛克" class="tool-btn w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-all" data-tool="马赛克" title="马赛克" type="button">
+<span class="material-symbols-outlined text-[18px]">grid_on</span>
+</button>
+<div class="w-px h-5 bg-surface-variant mx-1"></div>
+<button aria-label="撤销" class="w-9 h-9 rounded-full inline-flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface active:scale-95 transition-all" title="撤销" type="button">
+<span class="material-symbols-outlined text-[18px]">undo</span>
+</button>
+<button aria-label="标注颜色" class="w-9 h-9 rounded-full inline-flex items-center justify-center hover:bg-surface-container-low transition-colors" title="标注颜色" type="button">
+<span class="w-4 h-4 rounded-full bg-primary-container ring-2 ring-surface-variant"></span>
+</button>
+</div>
+<p class="text-[12px] text-secondary flex items-center gap-2 whitespace-nowrap" style="color: #555B57; opacity: 1;">
+<span id="assurance-text">送模时马赛克强制不可逆烤入 · 默认包含可见标注</span>
+<button class="text-primary font-medium hover:underline underline-offset-2" id="toggle-annotations-btn" type="button">
+          忽略可见标注
+        </button>
+</p>
+</div>
+</main>
+<script>
+    const toolButtons = document.querySelectorAll('.tool-btn');
+    toolButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        toolButtons.forEach((b) => {
+          b.classList.remove('bg-on-surface', 'text-on-primary');
+          b.classList.add('text-secondary', 'hover:bg-surface-container-low', 'hover:text-on-surface');
+        });
+        btn.classList.remove('text-secondary', 'hover:bg-surface-container-low', 'hover:text-on-surface');
+        btn.classList.add('bg-on-surface', 'text-on-primary');
+      });
+    });
+
+    const pinBtn = document.getElementById('pin-btn');
+    pinBtn.addEventListener('click', () => {
+      const pressed = pinBtn.getAttribute('aria-pressed') === 'true';
+      pinBtn.setAttribute('aria-pressed', String(!pressed));
+      pinBtn.classList.toggle('bg-on-surface', !pressed);
+      pinBtn.classList.toggle('text-on-primary', !pressed);
+      pinBtn.classList.toggle('text-secondary', pressed);
+    });
+
+    const copyBtn = document.getElementById('copy-btn');
+    copyBtn.addEventListener('click', () => {
+      copyBtn.textContent = '已复制';
+      setTimeout(() => {
+        copyBtn.textContent = '复制';
+      }, 1500);
+    });
+
+    const exportBtn = document.getElementById('export-btn');
+    const exportMenu = document.getElementById('export-menu');
+    const ocrBtn = document.getElementById('ocr-btn');
+    const ocrMenu = document.getElementById('ocr-menu');
+
+    exportBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ocrMenu.classList.add('hidden');
+      exportMenu.classList.toggle('hidden');
+    });
+
+    ocrBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      exportMenu.classList.add('hidden');
+      ocrMenu.classList.toggle('hidden');
+    });
+
+    document.addEventListener('click', () => {
+      exportMenu.classList.add('hidden');
+      ocrMenu.classList.add('hidden');
+    });
+
+    const toggleAnnotationsBtn = document.getElementById('toggle-annotations-btn');
+    const assuranceText = document.getElementById('assurance-text');
+    let includeAnnotations = true;
+    toggleAnnotationsBtn.addEventListener('click', () => {
+      includeAnnotations = !includeAnnotations;
+      if (includeAnnotations) {
+        assuranceText.textContent = '送模时马赛克强制不可逆烤入 · 默认包含可见标注';
+        toggleAnnotationsBtn.textContent = '忽略可见标注';
+      } else {
+        assuranceText.textContent = '送模时马赛克强制不可逆烤入 · 已忽略可见标注';
+        toggleAnnotationsBtn.textContent = '包含可见标注';
+      }
+    });
+  </script>
+</body></html>

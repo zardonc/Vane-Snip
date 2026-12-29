@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vane-Snip — 屏幕截图与智能识别</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "primary-fixed-dim": "#47e26a",
+            "on-primary": "#ffffff",
+            "secondary-container": "#e2e2e2",
+            "primary-container": "#29cc57",
+            "on-secondary-fixed-variant": "#474747",
+            "error": "#ba1a1a",
+            "on-error-container": "#93000a",
+            "surface-container-highest": "#e4e2e0",
+            "tertiary-fixed": "#d8e5e4",
+            "outline": "#6d7b6a",
+            "secondary-fixed": "#e2e2e2",
+            "tertiary-container": "#a7b4b3",
+            "on-secondary": "#ffffff",
+            "surface": "#fbf9f7",
+            "outline-variant": "#bccbb8",
+            "on-surface-variant": "#3d4a3c",
+            "on-tertiary": "#ffffff",
+            "surface-bright": "#fbf9f7",
+            "primary-fixed": "#6bff84",
+            "on-tertiary-container": "#3b4646",
+            "on-background": "#1b1c1b",
+            "on-secondary-container": "#646464",
+            "surface-dim": "#dbdad8",
+            "error-container": "#ffdad6",
+            "on-primary-container": "#00501b",
+            "tertiary": "#546160",
+            "surface-container": "#efedeb",
+            "on-secondary-fixed": "#1b1b1b",
+            "on-error": "#ffffff",
+            "surface-container-high": "#eae8e6",
+            "on-primary-fixed-variant": "#00531c",
+            "secondary": "#5e5e5e",
+            "surface-container-low": "#f5f3f1",
+            "on-tertiary-fixed-variant": "#3d4949",
+            "surface-variant": "#e4e2e0",
+            "primary": "#006e28",
+            "background": "#fbf9f7",
+            "tertiary-fixed-dim": "#bcc9c8",
+            "surface-tint": "#006e28",
+            "on-surface": "#1b1c1b",
+            "on-tertiary-fixed": "#121e1d",
+            "on-primary-fixed": "#002107",
+            "inverse-on-surface": "#f2f0ee",
+            "surface-container-lowest": "#ffffff",
+            "secondary-fixed-dim": "#c6c6c6",
+            "inverse-surface": "#30302f",
+            "inverse-primary": "#47e26a"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {},
+          "fontFamily": {
+            "headline": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "display": [
+              "\"Source Serif 4\"",
+              "\"Noto Serif SC\"",
+              "serif"
+            ],
+            "body": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "label": [
+              "\"DM Sans\"",
+              "\"Noto Sans SC\"",
+              "sans-serif"
+            ],
+            "mono": [
+              "\"JetBrains Mono\"",
+              "monospace"
+            ]
+          },
+          "fontSize": {}
+        }
+      }
+    }
+  </script>
+<style>
+    body {
+      font-family: "DM Sans", "Noto Sans SC", sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
+    .loupe-grid {
+      background-size: 10px 10px;
+      background-image:
+        linear-gradient(to right, rgba(27, 28, 27, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(27, 28, 27, 0.08) 1px, transparent 1px);
+    }
+  </style>
+</head>
+<body class="h-screen w-screen bg-surface text-on-surface relative flex flex-col justify-between overflow-hidden">
+<!-- 1. Dimmed Everyday Daylight Desktop Background -->
+<div class="absolute inset-0 bottom-11 bg-surface-container-low overflow-hidden pointer-events-none">
+<!-- Subtle Desktop Workspace: Left Technical Doc + Right Code Editor -->
+<div class="w-full h-full grid grid-cols-12 gap-5 p-6 opacity-65">
+<!-- Left: Technical Documentation Article -->
+<div class="col-span-7 bg-surface-container-lowest rounded-xl border border-outline-variant/60 p-8 flex flex-col gap-4">
+<div class="flex items-center gap-2 text-xs text-secondary">
+<span class="w-2.5 h-2.5 rounded-full bg-surface-variant"></span>
+<span>docs.vane-engine.local / architecture / zero-copy-capture</span>
+</div>
+<h2 class="font-headline text-2xl font-medium text-on-surface">桌面端零拷贝帧捕获与管线调度</h2>
+<p class="text-sm text-secondary leading-relaxed">
+          在 Windows 11 桌面合成器（DWM）环境下，传统的 GDI BitBlt 方案在 4K 高刷新率显示器上会产生显著的 CPU 内存拷贝开销。通过 DXGI Desktop Duplication API 直接在显存中锁定脏矩形区域，可将单帧延迟控制在 1.8ms 以内。
+        </p>
+<div class="h-32 rounded-lg bg-surface-container-low border border-outline-variant/40 p-4 flex flex-col justify-between">
+<div class="h-3 w-1/3 bg-surface-variant rounded"></div>
+<div class="h-3 w-2/3 bg-surface-variant rounded"></div>
+<div class="h-3 w-1/2 bg-surface-variant rounded"></div>
+</div>
+</div>
+<!-- Right: Code Editor Window -->
+<div class="col-span-5 bg-surface-container-lowest rounded-xl border border-outline-variant/60 p-6 flex flex-col gap-3 font-mono text-xs text-secondary">
+<div class="flex items-center justify-between border-b border-outline-variant/40 pb-3">
+<span>pipeline_scheduler.rs</span>
+<span class="text-on-secondary-container">UTF-8 · Rust</span>
+</div>
+<div class="space-y-2 leading-relaxed">
+<p><span class="text-primary">pub fn</span> acquire_next_frame(&amp;mut self) -&gt; Result&lt;Frame&gt; {</p>
+<p class="pl-4">let timeout_ms = 16;</p>
+<p class="pl-4">let frame = self.duplication.acquire(timeout_ms)?;</p>
+<p class="pl-4">Ok(Frame::from_gpu_surface(frame.surface))</p>
+<p>}</p>
+</div>
+</div>
+</div>
+<!-- Light Translucent Scrim Veiling the Desktop -->
+<div class="absolute inset-0 bg-surface/55 backdrop-blur-[1.5px]"></div>
+</div>
+<!-- 2. Minimal Top-Center Floating White Pill -->
+<header class="relative z-30 pt-4 flex justify-center">
+<div class="flex items-center gap-3 px-4 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant shadow-sm">
+<!-- Brand Dot & Name -->
+<div class="flex items-center gap-2 pr-1">
+<span class="w-2.5 h-2.5 rounded-full bg-primary-container inline-block"></span>
+<span class="font-headline font-medium text-base text-on-surface tracking-tight">Vane-Snip</span>
+</div>
+<span class="h-3.5 w-px bg-outline-variant/70"></span>
+<!-- Quiet Mode Dropdown -->
+<button class="flex items-center gap-1 text-sm font-medium text-on-surface hover:bg-surface-container-low px-2.5 py-1 rounded-full transition-colors" id="modeBtn" type="button">
+<span>区域截图</span>
+<span class="text-xs text-secondary">▾</span>
+</button>
+<!-- Soft Sage Pill -->
+<span class="px-2.5 py-0.5 rounded-full bg-primary-fixed/40 text-on-primary-container text-xs font-medium">
+        无痕
+      </span>
+</div>
+</header>
+<!-- Main Capture Stage -->
+<main class="relative z-20 flex-1 flex flex-col items-center justify-center pb-12">
+<!-- 3. Illuminated Capture Selection Region (~780px x 380px) -->
+<div class="relative w-[780px] h-[380px] bg-surface-container-lowest border-2 border-primary-container shadow-lg">
+<!-- Floating White Readout Pill above Top-Left Corner -->
+<div class="absolute -top-9 left-0 px-3 py-1 rounded-full bg-surface-container-lowest border border-outline-variant shadow-sm flex items-center gap-1.5 text-xs font-mono text-on-surface">
+<span>1024 × 640</span>
+<span class="text-secondary">·</span>
+<span class="font-body font-medium text-primary">窗口吸附</span>
+</div>
+<!-- 8-Point Square Handles (4 Corners + 4 Midpoints) -->
+<span class="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute -top-1.5 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute top-1/2 -translate-y-1/2 -left-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute top-1/2 -translate-y-1/2 -right-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<span class="absolute -bottom-1.5 -right-1.5 w-2.5 h-2.5 bg-surface-container-lowest border-2 border-primary-container"></span>
+<!-- Crisp, Un-dimmed Content Inside Selection -->
+<div class="w-full h-full p-7 flex flex-col justify-between bg-surface-container-lowest">
+<div class="flex items-center justify-between">
+<h1 class="font-headline text-xl font-medium text-on-surface">采集管线吞吐量对比</h1>
+<span class="text-xs font-mono text-secondary bg-surface-container-low px-2.5 py-1 rounded-full border border-outline-variant/60">Windows 11 · 4K@120Hz</span>
+</div>
+<!-- Benchmark Comparison Table -->
+<div class="rounded-xl border border-outline-variant/70 overflow-hidden">
+<table class="w-full text-left text-sm">
+<thead class="bg-surface-container-low text-on-surface-variant font-medium border-b border-outline-variant/70">
+<tr>
+<th class="py-2.5 px-4">捕获后端</th>
+<th class="py-2.5 px-4">单帧耗时</th>
+<th class="py-2.5 px-4">内存拷贝</th>
+<th class="py-2.5 px-4">CPU 占用</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant/50 text-on-surface">
+<tr class="bg-primary-fixed/20">
+<td class="py-2.5 px-4 font-medium flex items-center gap-2">
+<span class="w-2 h-2 rounded-full bg-primary-container"></span>
+                  DXGI Desktop Duplication
+                </td>
+<td class="py-2.5 px-4 font-mono text-primary font-medium">1.42 ms</td>
+<td class="py-2.5 px-4">零拷贝 (GPU)</td>
+<td class="py-2.5 px-4 font-mono">0.6%</td>
+</tr>
+<tr>
+<td class="py-2.5 px-4 text-secondary">Windows.Graphics.Capture</td>
+<td class="py-2.5 px-4 font-mono text-secondary">2.85 ms</td>
+<td class="py-2.5 px-4 text-secondary">显存映射</td>
+<td class="py-2.5 px-4 font-mono text-secondary">1.4%</td>
+</tr>
+<tr>
+<td class="py-2.5 px-4 text-secondary">GDI BitBlt (传统)</td>
+<td class="py-2.5 px-4 font-mono text-secondary">14.60 ms</td>
+<td class="py-2.5 px-4 text-secondary">全帧 CPU 拷贝</td>
+<td class="py-2.5 px-4 font-mono text-secondary">8.9%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<!-- Crisp Rust Code Snippet -->
+<div class="rounded-xl bg-surface-container-low border border-outline-variant/60 px-4 py-3 font-mono text-xs text-on-surface flex items-center justify-between">
+<div>
+<span class="text-primary font-medium">let</span> rect = <span class="text-on-tertiary-container">capture.snap_window</span>(hwnd, SnapMode::Exact)?;
+          </div>
+<span class="text-secondary">src/capture.rs:148</span>
+</div>
+</div>
+<!-- 4. Compact Floating White Pixel Loupe (Inside Right Edge beside Lower-Right Corner) -->
+<div class="absolute right-3 bottom-3 w-36 bg-surface-container-lowest rounded-xl border border-outline-variant shadow-md p-2 flex flex-col gap-1.5 z-30" style="left: calc(100% + 16px); bottom: 0; right: auto;">
+<div class="relative w-full h-20 rounded-lg border border-outline-variant/70 loupe-grid bg-surface-container-low overflow-hidden flex items-center justify-center">
+<!-- Simulated magnified pixels -->
+<div class="w-10 h-10 bg-primary-container/20 border border-primary-container/40"></div>
+<!-- Center Crosshair -->
+<div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+<div class="w-full h-px bg-primary-container/70"></div>
+</div>
+<div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+<div class="h-full w-px bg-primary-container/70"></div>
+</div>
+<div class="w-2.5 h-2.5 border border-on-surface bg-primary-container/80 z-10"></div>
+</div>
+<div class="text-[11px] font-mono text-on-surface text-center tracking-tight">
+          X 1184 · Y 712
+        </div>
+</div>
+</div>
+<!-- 5. Fresh Floating White Quick Action Pill Bar + Airy Expanded Recognition Popover -->
+<div class="relative mt-3.5 flex flex-col items-start">
+<!-- Quick Action Pill Bar (4 actions only + close) -->
+<div class="flex items-center gap-1.5 p-1.5 rounded-full bg-surface-container-lowest border border-outline-variant shadow-md">
+<!-- Buoyant Action Green Primary Pill -->
+<button class="flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary-container text-sm shadow-sm hover:opacity-95 active:scale-95 transition-all text-on-primary-fixed font-semibold" id="recognizeBtn" type="button">
+<span>识别</span>
+<span class="text-xs">▾</span>
+</button>
+<!-- Quiet Clean Actions -->
+<button class="px-3.5 py-1.5 rounded-full text-sm font-medium text-on-surface hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+          标注
+        </button>
+<button class="px-3.5 py-1.5 rounded-full text-sm font-medium text-on-surface hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+          复制
+        </button>
+<button class="px-3.5 py-1.5 rounded-full text-sm font-medium text-on-surface hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+          保存
+        </button>
+<span class="h-4 w-px bg-outline-variant/70 mx-0.5"></span>
+<!-- Subtle Close Button -->
+<button aria-label="关闭" class="w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface active:scale-95 transition-all" type="button">
+<span class="material-symbols-outlined text-[18px]">close</span>
+</button>
+</div>
+<!-- Airy Expanded Recognition Popover -->
+<div class="mt-2.5 w-72 rounded-2xl bg-surface-container-lowest border border-outline-variant shadow-lg p-2 flex flex-col gap-1" id="recognizePopover">
+<!-- Everyday Defaults -->
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-surface-container-low text-left transition-colors" type="button">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px] text-primary">check</span>
+<span class="text-sm font-medium text-on-surface">自动识别</span>
+</div>
+<span class="px-2 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed-variant text-[11px] font-medium">
+            本地预检 + AI
+          </span>
+</button>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors" type="button">
+<span class="text-sm text-on-surface pl-6">提取文字</span>
+<span class="px-2 py-0.5 rounded-full bg-primary-fixed/40 text-on-primary-container text-[11px] font-medium">
+            本地离线
+          </span>
+</button>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors" type="button">
+<span class="text-sm text-on-surface pl-6">截图翻译</span>
+<span class="px-2 py-0.5 rounded-full bg-tertiary-fixed/70 text-on-tertiary-fixed-variant text-[11px] font-medium">
+            双栏对照
+          </span>
+</button>
+<!-- Clean Hairline Divider -->
+<div class="my-1 border-t border-outline-variant/60"></div>
+<!-- Secondary Group -->
+<div class="px-3 py-1 text-xs text-secondary font-medium">
+          指定提取类型
+        </div>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors" type="button">
+<span class="text-sm text-on-surface pl-2">表格 / LaTeX / 代码</span>
+<span class="px-2 py-0.5 rounded-full bg-error-container/60 text-on-error-container text-[11px] font-medium">
+            远程 AI
+          </span>
+</button>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors" type="button">
+<span class="text-sm text-on-surface pl-2">解析二维码</span>
+<span class="px-2 py-0.5 rounded-full bg-primary-fixed/40 text-on-primary-container text-[11px] font-medium">
+            本地离线
+          </span>
+</button>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors" type="button">
+<span class="text-sm text-on-surface pl-2">识图问答</span>
+<span class="px-2 py-0.5 rounded-full bg-error-container/60 text-on-error-container text-[11px] font-medium">
+            远程 AI
+          </span>
+</button>
+<button class="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-surface-container-low text-left transition-colors text-secondary" type="button">
+<span class="text-sm pl-2">更多自定义预设 ›</span>
+</button>
+</div>
+</div>
+</main>
+<!-- Quiet, Clean Windows 11 Taskbar Anchored Flush at Bottom Edge -->
+<footer class="relative z-40 h-11 w-full bg-surface-container-lowest/90 backdrop-blur-md border-t border-outline-variant/60 px-4 flex items-center justify-between">
+<!-- Left Spacer for Centering -->
+<div class="w-32"></div>
+<!-- Center: Start, Search, Clean App Icons -->
+<div class="flex items-center gap-2">
+<!-- Start Icon -->
+<div class="w-8 h-8 rounded-lg hover:bg-surface-container-low flex items-center justify-center">
+<div class="grid grid-cols-2 gap-0.5 w-3.5 h-3.5">
+<span class="bg-primary rounded-[1px]"></span>
+<span class="bg-primary rounded-[1px]"></span>
+<span class="bg-primary rounded-[1px]"></span>
+<span class="bg-primary rounded-[1px]"></span>
+</div>
+</div>
+<!-- Search Pill -->
+<div class="h-7 px-3 rounded-full bg-surface-container-low border border-outline-variant/60 flex items-center gap-1.5 text-xs text-secondary">
+<span class="material-symbols-outlined text-[15px]">search</span>
+<span>搜索</span>
+</div>
+<!-- App Icons -->
+<div class="w-8 h-8 rounded-lg hover:bg-surface-container-low flex items-center justify-center text-secondary">
+<span class="material-symbols-outlined text-[18px]">folder</span>
+</div>
+<div class="w-8 h-8 rounded-lg hover:bg-surface-container-low flex items-center justify-center text-secondary">
+<span class="material-symbols-outlined text-[18px]">terminal</span>
+</div>
+<div class="w-8 h-8 rounded-lg bg-surface-container-low flex items-center justify-center relative">
+<span class="w-2.5 h-2.5 rounded-full bg-primary-container"></span>
+<span class="absolute bottom-0.5 w-3 h-0.5 rounded-full bg-primary-container"></span>
+</div>
+</div>
+<!-- Right: System Tray with Time/Date -->
+<div class="flex items-center gap-3 text-xs text-on-surface">
+<span class="material-symbols-outlined text-[16px] text-secondary">wifi</span>
+<span class="material-symbols-outlined text-[16px] text-secondary">volume_up</span>
+<div class="text-right leading-tight font-mono text-[11px]">
+<div>14:28</div>
+<div class="text-secondary">2025/05/12</div>
+</div>
+</div>
+</footer>
+<script>
+    const recognizeBtn = document.getElementById('recognizeBtn');
+    const recognizePopover = document.getElementById('recognizePopover');
+
+    recognizeBtn.addEventListener('click', () => {
+      recognizePopover.classList.toggle('hidden');
+    });
+  </script>
+</body></html>

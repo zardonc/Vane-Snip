@@ -150,6 +150,7 @@ impl Shell {
         Theme::update(cx, |theme| {
             theme.font_family = self.body_font.clone().into();
             theme.mono_font_family = self.mono_font.clone().into();
+            configure_primary_buttons(theme, Palette::for_appearance(self.appearance(window)));
         });
     }
     fn apply_language(&self) {
@@ -236,6 +237,13 @@ impl Shell {
     }
 }
 
+fn configure_primary_buttons(theme: &mut Theme, palette: Palette) {
+    theme.colors.button_primary = rgb(palette.action).into();
+    theme.colors.button_primary_foreground = rgb(palette.action_ink).into();
+    theme.colors.button_primary_hover = rgb(0x28c554).into();
+    theme.colors.button_primary_active = rgb(0x27c252).into();
+}
+
 pub fn pill(
     id: &'static str,
     label: impl Into<gpui::SharedString>,
@@ -243,27 +251,19 @@ pub fn pill(
     palette: Palette,
     cx: &gpui::App,
 ) -> Button {
-    Button::new(id).label(label).rounded(px(999.)).custom(
-        ButtonCustomVariant::new(cx)
-            .color(
-                rgb(if primary {
-                    palette.action
-                } else {
-                    palette.canvas
-                })
-                .into(),
-            )
-            .foreground(
-                rgb(if primary {
-                    palette.action_ink
-                } else {
-                    palette.ink
-                })
-                .into(),
-            )
-            .hover(rgb(if primary { 0x22b84c } else { palette.surface }).into())
-            .shadow(false),
-    )
+    let button = Button::new(id).label(label).rounded(px(999.));
+    if primary {
+        // The primary variant also gives a split button's menu trigger the same opaque fill.
+        button.primary()
+    } else {
+        button.custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(palette.canvas).into())
+                .foreground(rgb(palette.ink).into())
+                .hover(rgb(palette.surface).into())
+                .shadow(false),
+        )
+    }
 }
 
 pub fn top_bar(actions: Vec<gpui::AnyElement>, palette: Palette) -> gpui::Div {
@@ -410,5 +410,171 @@ impl Render for Shell {
                             )),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, point};
+    use vane_core::theme::ColorContrast;
+
+    struct PrimaryCapsuleHarness {
+        appearance: Appearance,
+    }
+
+    impl Render for PrimaryCapsuleHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let palette = Palette::for_appearance(self.appearance);
+            div()
+                .size_full()
+                .bg(rgb(palette.canvas))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_4()
+                .child(
+                    div()
+                        .debug_selector(|| "primary-color".into())
+                        .w(px(160.))
+                        .h(px(40.))
+                        .child(
+                            pill("capture-button", "Capture", true, palette, cx)
+                                .w(px(160.))
+                                .h(px(40.)),
+                        ),
+                )
+                .child(
+                    div().debug_selector(|| "split-primary".into()).child(
+                        DropdownButton::new("recognize-dropdown")
+                            .button(pill("recognize-button", "Recognize", true, palette, cx))
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, |menu, _, _| {
+                                menu.menu(
+                                    "Recognize",
+                                    Box::new(crate::overlay::RecognizePlaceholder),
+                                )
+                            }),
+                    ),
+                )
+        }
+    }
+
+    fn assert_painted_primary(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+        expected: &[u32],
+    ) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .expect("primary capsule is visible");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let mut fills = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    quad.background.as_solid().is_some_and(|color| color.a > 0.)
+                        && quad.bounds.origin.x.0 >= f32::from(bounds.origin.x) * scale - 0.01
+                        && quad.bounds.origin.y.0 >= f32::from(bounds.origin.y) * scale - 0.01
+                        && quad.bounds.origin.x.0 + quad.bounds.size.width.0
+                            <= f32::from(bounds.right()) * scale + 0.01
+                        && quad.bounds.origin.y.0 + quad.bounds.size.height.0
+                            <= f32::from(bounds.bottom()) * scale + 0.01
+                        && (quad.bounds.size.height.0 - f32::from(bounds.size.height) * scale).abs()
+                            < 0.01
+                })
+                .collect::<Vec<_>>();
+            fills.sort_by(|left, right| left.bounds.origin.x.0.total_cmp(&right.bounds.origin.x.0));
+            // Rounded fills can use several quads with different clipping masks.
+            fills.dedup_by(|left, right| {
+                left.bounds == right.bounds && left.background == right.background
+            });
+            assert_eq!(
+                fills.len(),
+                expected.len(),
+                "{selector}: each capsule half is painted"
+            );
+            for (fill, expected) in fills.iter().zip(expected) {
+                let color = fill
+                    .background
+                    .as_solid()
+                    .expect("primary fill is solid")
+                    .to_rgb();
+                assert_eq!(color.a, 1.0, "primary fill must be opaque");
+                let actual = ((color.r * 255.).round() as u32) << 16
+                    | ((color.g * 255.).round() as u32) << 8
+                    | (color.b * 255.).round() as u32;
+                assert_eq!(actual, *expected);
+                assert!(actual.contrast(0x002107) >= 7.0);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn primary_capsule_paints_opaque_accessible_colors_in_both_themes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| PrimaryCapsuleHarness {
+            appearance: Appearance::Light,
+        });
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|window, cx| {
+                Theme::change(
+                    if appearance == Appearance::Light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    Some(window),
+                    cx,
+                );
+                Theme::update(cx, |theme| {
+                    configure_primary_buttons(theme, Palette::for_appearance(appearance))
+                });
+            });
+            view.update(cx, |view, cx| {
+                view.appearance = appearance;
+                cx.notify();
+            });
+            for (selector, half, count) in [
+                ("primary-color", 0, 1),
+                ("split-primary", 0, 2),
+                ("split-primary", 1, 2),
+            ] {
+                cx.simulate_mouse_move(point(px(200.), px(180.)), None, Modifiers::default());
+                let mut expected = vec![0x29cc57; count];
+                assert_painted_primary(cx, selector, &expected);
+                let bounds = cx.debug_bounds(selector).unwrap();
+                let position = point(
+                    if half == 0 {
+                        bounds.origin.x + px(20.)
+                    } else {
+                        bounds.right() - px(10.)
+                    },
+                    bounds.center().y,
+                );
+                cx.simulate_mouse_move(position, None, Modifiers::default());
+                expected[half] = 0x28c554;
+                assert_painted_primary(cx, selector, &expected);
+                cx.simulate_event(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                });
+                expected[half] = 0x27c252;
+                assert_painted_primary(cx, selector, &expected);
+                cx.simulate_event(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                });
+                cx.simulate_keystrokes("escape");
+            }
+        }
     }
 }

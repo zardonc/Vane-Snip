@@ -32,3 +32,13 @@ now uses named handles with explicit edge semantics. The full verification
 script passed again with 15 tests, including bilingual confirmation coverage
 and exact expected bounds for all eight resize handles. Complete follow-up logs
 are retained as `target/implementation-evidence/review-fix-verification.log`.
+
+The independent Standards recheck confirmed both findings were resolved. The
+Spec review found that Kit custom button variants rendered the primary fill at
+20% opacity. A native painted-quad test reproduced that alpha before the fix.
+Primary capsules now use the Kit Primary variant with explicit normal, hover,
+pressed and foreground theme colors, shared by both halves of the recognition
+split button. The regression checks opaque fills and at least 7:1 contrast in
+both light and dark themes for Capture and each split-button half in all three
+states. The full verification passed with 16 tests and doctests; complete logs
+are retained as `target/implementation-evidence/color-fix-verification.log`.

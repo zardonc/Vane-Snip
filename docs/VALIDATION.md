@@ -42,3 +42,9 @@ split button. The regression checks opaque fills and at least 7:1 contrast in
 both light and dark themes for Capture and each split-button half in all three
 states. The full verification passed with 16 tests and doctests; complete logs
 are retained as `target/implementation-evidence/color-fix-verification.log`.
+
+Final independent Standards and Spec rechecks of the primary-color fix were
+requested on `c3cd95b`, but both reviewer runs exhausted retries with
+`429 Too Many Requests`. Their availability failure is not a review pass. The
+original findings have been addressed and regression-tested; independent review
+of this final correction remains outstanding.

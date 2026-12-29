@@ -1,19 +1,55 @@
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
-
+mod desktop;
+mod native;
+mod output;
+mod overlay;
 mod shell;
 use gpui::prelude::*;
-
+use std::{path::PathBuf, rc::Rc};
+use vane_core::config::{SettingsDatabase, resolve_data_directory};
 fn main() -> anyhow::Result<()> {
     let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
-    let background = vane_core::runtime::Background::new()?;
+    let Some(_instance) = native::SingleInstance::acquire()? else {
+        return Ok(());
+    };
+    let data = if smoke_test {
+        let path =
+            std::env::current_dir()?.join("target/implementation-evidence/native-smoke-data");
+        std::fs::create_dir_all(&path)?;
+        path
+    } else {
+        let system = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        resolve_data_directory(&std::env::current_exe()?, system.as_deref())?.path
+    };
+    let database = SettingsDatabase::open(&data)?;
+    let preferences = database.load()?;
+    let locale = preferences
+        .language
+        .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into()));
+    let background = Rc::new(vane_core::runtime::Background::new()?);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            let (tray, events) = match desktop::DesktopTray::new(locale) {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("Tray initialization failed: {error:#}");
+                    std::process::exit(1)
+                }
+            };
+            let services = shell::ShellServices {
+                background,
+                database,
+                preferences,
+                tray,
+                events,
+            };
             let bounds =
                 gpui::Bounds::centered(None, gpui::size(gpui::px(940.), gpui::px(640.)), cx);
-            let window = gpui_kit::open_window(
+            let pending = gpui_kit::open_window(
                 gpui::WindowOptions {
                     window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
                     window_min_size: Some(gpui::size(gpui::px(720.), gpui::px(480.))),
@@ -24,25 +60,36 @@ fn main() -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 cx,
-                move |window, cx| cx.new(|cx| shell::Shell::new(background, window, cx)),
+                move |window, cx| cx.new(|cx| shell::Shell::new(services, window, cx)),
             );
             if smoke_test {
                 cx.spawn(async move |cx| {
-                    match window.await {
-                        Ok(_) => eprintln!("Native GPUI + Kit window opened"),
+                    let (handle, view) = match pending.await {
+                        Ok(result) => result,
                         Err(error) => {
                             eprintln!("Window startup failed: {error:#}");
-                            std::process::exit(1);
+                            std::process::exit(1)
                         }
-                    }
+                    };
+                    eprintln!("Native GPUI + Kit window and tray opened");
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.request_capture(window, cx))
+                    });
                     cx.background_executor()
-                        .timer(std::time::Duration::from_secs(2))
+                        .timer(std::time::Duration::from_secs(3))
                         .await;
-                    let _ = cx.update(|cx| cx.quit());
+                    let count = view.read_with(cx, |view, _| view.capture_window_count());
+                    if count == 0 {
+                        eprintln!("Capture overlays failed to open");
+                        std::process::exit(1)
+                    }
+                    eprintln!("{count} physical-monitor capture overlays opened");
+                    view.update(cx, |view, cx| view.cancel_capture(cx));
+                    cx.update(|cx| cx.quit());
                 })
                 .detach();
             } else {
-                window.detach_and_log_err(cx);
+                pending.detach_and_log_err(cx);
             }
         });
     Ok(())

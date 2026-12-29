@@ -1,0 +1,751 @@
+use crate::{native, output, shell::pill};
+use gpui::{
+    Anchor, AnyWindowHandle, Context, DispatchPhase, FocusHandle, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, RenderImage, Task, Window, canvas, div, img, prelude::*, px, rgb,
+    rgba,
+};
+use gpui_kit::component::Disableable;
+use gpui_kit::component::button::DropdownButton;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+use vane_core::{
+    capture::{
+        CaptureAction, CaptureSession, Frame, Outcome, PhysicalPoint, PhysicalRect, handles,
+        outside_panel,
+    },
+    i18n::{Catalog, Locale},
+    runtime::Background,
+    theme::{Appearance, Palette},
+};
+
+gpui::actions!(capture_menu, [RecognizePlaceholder]);
+pub struct CaptureWindows {
+    pub session: CaptureSession,
+    pub windows: Vec<AnyWindowHandle>,
+    cursor: PhysicalPoint,
+    owner: PhysicalRect,
+    busy: bool,
+    message: Option<String>,
+}
+impl CaptureWindows {
+    pub fn new(frames: Vec<Frame>) -> anyhow::Result<Self> {
+        let owner = frames
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("No monitor frames"))?
+            .bounds;
+        Ok(Self {
+            session: CaptureSession::new(frames)?,
+            windows: Vec::new(),
+            cursor: PhysicalPoint {
+                x: owner.x,
+                y: owner.y,
+            },
+            owner,
+            busy: false,
+            message: None,
+        })
+    }
+}
+pub type SharedCapture = Rc<RefCell<CaptureWindows>>;
+
+pub fn launch(
+    frames: Vec<Frame>,
+    background: Rc<Background>,
+    locale: Locale,
+    cx: &mut gpui::App,
+) -> Task<anyhow::Result<SharedCapture>> {
+    let state = CaptureWindows::new(frames);
+    cx.spawn(async move |cx| {
+        let state = Rc::new(RefCell::new(state?));
+        let frames = state.borrow().session.frames().to_vec();
+        for frame in frames {
+            let bounds = frame.bounds;
+            let image =
+                image::RgbaImage::from_raw(bounds.width, bounds.height, frame.rgba.to_vec())
+                    .ok_or_else(|| anyhow::anyhow!("Invalid display image"))?;
+            let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+            let state_for_window = state.clone();
+            let runtime = background.clone();
+            let pending = cx.update(|cx| {
+                gpui_kit::open_window(
+                    gpui::WindowOptions {
+                        kind: gpui::WindowKind::PopUp,
+                        titlebar: None,
+                        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(px(bounds.x as f32), px(bounds.y as f32)),
+                            gpui::size(px(bounds.width as f32), px(bounds.height as f32)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            Overlay::new(
+                                state_for_window,
+                                runtime,
+                                bounds,
+                                image,
+                                locale,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            });
+            match pending.await {
+                Ok((handle, _view)) => {
+                    if let Err(error) = handle
+                        .update(cx, |_, window, _| native::position_overlay(window, bounds))?
+                    {
+                        close_all(&state, cx);
+                        return Err(error);
+                    }
+                    state.borrow_mut().windows.push(handle);
+                }
+                Err(error) => {
+                    close_all(&state, cx);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(state)
+    })
+}
+pub fn close_all<C: gpui::AppContext>(state: &SharedCapture, cx: &mut C) {
+    let handles = {
+        let mut state = state.borrow_mut();
+        state.session.complete();
+        std::mem::take(&mut state.windows)
+    };
+    for handle in handles {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+pub struct Overlay {
+    state: SharedCapture,
+    background: Rc<Background>,
+    monitor: PhysicalRect,
+    image: Arc<RenderImage>,
+    locale: Locale,
+    catalog: Catalog,
+    focus: FocusHandle,
+}
+impl Overlay {
+    fn new(
+        state: SharedCapture,
+        background: Rc<Background>,
+        monitor: PhysicalRect,
+        image: Arc<RenderImage>,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            state,
+            background,
+            monitor,
+            image,
+            locale,
+            catalog: Catalog::bundled(),
+            focus,
+        }
+    }
+    fn text(&self, key: &'static str) -> String {
+        self.catalog.text(self.locale, key).into()
+    }
+    fn point(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> PhysicalPoint {
+        PhysicalPoint {
+            x: (f32::from(position.x) * window.scale_factor()).round() as i32 + self.monitor.x,
+            y: (f32::from(position.y) * window.scale_factor()).round() as i32 + self.monitor.y,
+        }
+    }
+    fn down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Right {
+            self.perform(CaptureAction::Cancel, window, cx);
+            return;
+        }
+        if event.button != MouseButton::Left || self.state.borrow().busy {
+            return;
+        }
+        let point = self.point(event.position, window);
+        // Kit buttons prevent focus changes but still bubble their mouse press.
+        // The window-level selection handler must leave the capsule menu alone.
+        {
+            let state = self.state.borrow();
+            if state.session.is_selected()
+                && state.owner == self.monitor
+                && state.session.selection().is_some_and(|selection| {
+                    self.menu_rect(selection, window.scale_factor())
+                        .contains(point)
+                })
+            {
+                return;
+            }
+        }
+        if event.click_count >= 2
+            && self.state.borrow().session.is_selected()
+            && self
+                .state
+                .borrow()
+                .session
+                .selection()
+                .is_some_and(|r| r.contains(point))
+        {
+            self.perform(CaptureAction::Copy, window, cx);
+            return;
+        }
+        let radius = (8. * window.scale_factor()).ceil() as i32;
+        self.state.borrow_mut().session.begin_adjust(point, radius);
+        native::capture_mouse(window);
+        cx.refresh_windows();
+    }
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let point = self.point(event.position, window);
+        {
+            let mut state = self.state.borrow_mut();
+            state.cursor = point;
+            if state.session.is_dragging() {
+                state.session.drag_to(point);
+            }
+        }
+        cx.refresh_windows();
+    }
+    fn up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left || !self.state.borrow().session.is_dragging() {
+            return;
+        }
+        let point = self.point(event.position, window);
+        native::release_mouse();
+        {
+            let mut state = self.state.borrow_mut();
+            state.session.drag_to(point);
+            let _ = state.session.finish_drag();
+            let endpoint = PhysicalPoint {
+                x: point.x.saturating_sub(1),
+                y: point.y.saturating_sub(1),
+            };
+            if let Some(frame) = state
+                .session
+                .frames()
+                .iter()
+                .find(|frame| frame.bounds.contains(endpoint))
+            {
+                state.owner = frame.bounds;
+            }
+        }
+        cx.refresh_windows();
+    }
+    fn perform(&mut self, action: CaptureAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.borrow().busy && action != CaptureAction::Cancel {
+            return;
+        }
+        let outcome = self.state.borrow_mut().session.route(action);
+        match outcome {
+            Ok(Outcome::Cancelled) => self.close(window, cx),
+            Ok(Outcome::RecognitionPlaceholder) => {
+                self.state.borrow_mut().message = Some(self.text("future_recognition"));
+                cx.refresh_windows();
+            }
+            Ok(Outcome::AnnotationPlaceholder) => {
+                self.state.borrow_mut().message = Some(self.text("future_annotation"));
+                cx.refresh_windows();
+            }
+            Ok(Outcome::Copy) => {
+                let result = self
+                    .state
+                    .borrow()
+                    .session
+                    .crop()
+                    .and_then(|image| output::copy(&image, native::hwnd(window)?));
+                match result {
+                    Ok(()) => self.close(window, cx),
+                    Err(error) => {
+                        self.state.borrow_mut().message = Some(error.to_string());
+                        cx.refresh_windows();
+                    }
+                }
+            }
+            Ok(Outcome::Save) => self.save(window, cx),
+            Err(error) => {
+                self.state.borrow_mut().message = Some(error.to_string());
+                cx.refresh_windows();
+            }
+        }
+    }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        native::release_mouse();
+        let current = window.window_handle();
+        let handles = {
+            let mut state = self.state.borrow_mut();
+            state.session.complete();
+            std::mem::take(&mut state.windows)
+        };
+        window.remove_window();
+        for handle in handles {
+            if handle != current {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+    }
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .state
+            .borrow()
+            .session
+            .crop()
+            .and_then(|image| Ok((image, native::hwnd(window)? as usize)));
+        let (image, owner) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.state.borrow_mut().message = Some(error.to_string());
+                return;
+            }
+        };
+        self.state.borrow_mut().busy = true;
+        let result = self.background.dispatch(async move {
+            output::choose_save_path(owner).and_then(|path| {
+                if let Some(path) = path {
+                    output::save(&image, &path)?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            })
+        });
+        let state = self.state.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = result.recv().await {
+                cx.update(|cx| {
+                    state.borrow_mut().busy = false;
+                    match result {
+                        Ok(true) => close_all(&state, cx),
+                        Ok(false) => {}
+                        Err(error) => state.borrow_mut().message = Some(error.to_string()),
+                    }
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
+    }
+    fn rectangle(&self, rect: PhysicalRect, scale: f32) -> gpui::Div {
+        div()
+            .absolute()
+            .left(px(
+                (i64::from(rect.x) - i64::from(self.monitor.x)) as f32 / scale
+            ))
+            .top(px(
+                (i64::from(rect.y) - i64::from(self.monitor.y)) as f32 / scale
+            ))
+            .w(px(rect.width as f32 / scale))
+            .h(px(rect.height as f32 / scale))
+    }
+    fn menu_rect(&self, selection: PhysicalRect, scale: f32) -> PhysicalRect {
+        outside_panel(
+            selection,
+            self.monitor,
+            (460. * scale).round() as u32,
+            (48. * scale).round() as u32,
+            (8. * scale).round() as i32,
+        )
+        .unwrap_or_else(|| PhysicalRect {
+            x: self.monitor.x + 8,
+            y: self.monitor.y + 8,
+            width: (460. * scale).round() as u32,
+            height: (48. * scale).round() as u32,
+        })
+    }
+}
+impl Render for Overlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
+        let palette = Palette::for_appearance(Appearance::Light);
+        let (selection, selected, owner, cursor, message, busy) = {
+            let state = self.state.borrow();
+            (
+                state.session.selection(),
+                state.session.is_selected(),
+                state.owner,
+                state.cursor,
+                state.message.clone(),
+                state.busy,
+            )
+        };
+        let weak = cx.weak_entity();
+        let mut root = div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|v, _: &RecognizePlaceholder, w, cx| {
+                v.perform(CaptureAction::Recognize, w, cx)
+            }))
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => view.perform(CaptureAction::Cancel, window, cx),
+                    "enter" => view.perform(CaptureAction::Copy, window, cx),
+                    _ => {}
+                }
+            }))
+            .child(
+                img(self.image.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let down = weak.clone();
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = down.update(cx, |view, cx| view.down(event, window, cx));
+                            }
+                        });
+                        let moved = weak.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = moved.update(cx, |view, cx| view.moved(event, window, cx));
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = weak.update(cx, |view, cx| view.up(event, window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        if let Some(rect) = selection {
+            if let Some(clipped) = rect.intersect(self.monitor) {
+                for dim in [
+                    PhysicalRect::new(
+                        self.monitor.x,
+                        self.monitor.y,
+                        self.monitor.width,
+                        (clipped.y - self.monitor.y) as u32,
+                    )
+                    .ok(),
+                    PhysicalRect::new(
+                        self.monitor.x,
+                        clipped.bottom(),
+                        self.monitor.width,
+                        (self.monitor.bottom() - clipped.bottom()) as u32,
+                    )
+                    .ok(),
+                    PhysicalRect::new(
+                        self.monitor.x,
+                        clipped.y,
+                        (clipped.x - self.monitor.x) as u32,
+                        clipped.height,
+                    )
+                    .ok(),
+                    PhysicalRect::new(
+                        clipped.right(),
+                        clipped.y,
+                        (self.monitor.right() - clipped.right()) as u32,
+                        clipped.height,
+                    )
+                    .ok(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    root = root.child(self.rectangle(dim, scale).bg(rgba(0x00000055)));
+                }
+                root = root.child(
+                    self.rectangle(rect, scale)
+                        .border_1()
+                        .border_color(rgb(0x29cc57)),
+                );
+                for handle in handles(rect) {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px((i64::from(handle.x) - i64::from(self.monitor.x)) as f32
+                                / scale
+                                - 4.))
+                            .top(px((i64::from(handle.y) - i64::from(self.monitor.y)) as f32
+                                / scale
+                                - 4.))
+                            .size(px(8.))
+                            .bg(rgb(0x29cc57))
+                            .border_1()
+                            .border_color(rgb(0x002107)),
+                    );
+                }
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px((clipped.x - self.monitor.x) as f32 / scale))
+                        .top(px(
+                            ((clipped.y - self.monitor.y) as f32 / scale - 28.).max(4.)
+                        ))
+                        .rounded_full()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(0x002107))
+                        .text_color(rgb(0xffffff))
+                        .font_family("Consolas")
+                        .text_sm()
+                        .child(format!("{} × {} px", rect.width, rect.height)),
+                );
+            } else {
+                root = root.child(div().absolute().size_full().bg(rgba(0x00000055)));
+            }
+            if selected && owner == self.monitor {
+                let menu_rect = self.menu_rect(rect, scale);
+                let recognition = self.text("recognize");
+                let menu = div()
+                    .absolute()
+                    .left(px((menu_rect.x - self.monitor.x) as f32 / scale))
+                    .top(px((menu_rect.y - self.monitor.y) as f32 / scale))
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xe4e4e4))
+                    .shadow_lg()
+                    .child(
+                        div().debug_selector(|| "recognition-menu".into()).child(
+                            DropdownButton::new("recognize-dropdown")
+                                .button(
+                                    pill("recognize", recognition.clone(), true, palette, cx)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.perform(CaptureAction::Recognize, w, cx)
+                                        })),
+                                )
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomLeft,
+                                    move |menu, _, _| {
+                                        menu.menu(
+                                            recognition.clone(),
+                                            Box::new(RecognizePlaceholder),
+                                        )
+                                    },
+                                ),
+                        ),
+                    )
+                    .child(
+                        pill("annotate", self.text("annotate"), false, palette, cx)
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|v, _, w, cx| {
+                                    v.perform(CaptureAction::Annotate, w, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        pill("copy", self.text("copy"), false, palette, cx)
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|v, _, w, cx| v.perform(CaptureAction::Copy, w, cx)),
+                            ),
+                    )
+                    .child(
+                        pill("save", self.text("save"), false, palette, cx)
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|v, _, w, cx| v.perform(CaptureAction::Save, w, cx)),
+                            ),
+                    )
+                    .child(pill("cancel", "×", false, palette, cx).on_click(
+                        cx.listener(|v, _, w, cx| v.perform(CaptureAction::Cancel, w, cx)),
+                    ));
+                root = root.child(menu);
+            }
+        } else {
+            root = root.child(div().absolute().size_full().bg(rgba(0x00000033)));
+        }
+        if self.monitor.contains(cursor) && !busy {
+            let reference = selection.unwrap_or(PhysicalRect {
+                x: cursor.x,
+                y: cursor.y,
+                width: 1,
+                height: 1,
+            });
+            let avoid = selection
+                .filter(|_| selected && owner == self.monitor)
+                .map(|rect| self.menu_rect(rect, scale));
+            if let Some(panel) = vane_core::capture::outside_panel_avoiding(
+                reference,
+                self.monitor,
+                (176. * scale) as u32,
+                (132. * scale) as u32,
+                (12. * scale) as i32,
+                avoid,
+            ) {
+                let mut magnifier = div()
+                    .absolute()
+                    .left(px((panel.x - self.monitor.x) as f32 / scale))
+                    .top(px((panel.y - self.monitor.y) as f32 / scale))
+                    .w(px(176.))
+                    .h(px(132.))
+                    .p_2()
+                    .rounded_lg()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xe4e4e4))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .font_family("Consolas")
+                    .text_xs();
+                for dy in -4..=4 {
+                    let mut row = div().flex().justify_center();
+                    for dx in -4..=4 {
+                        let p = PhysicalPoint {
+                            x: cursor.x.saturating_add(dx),
+                            y: cursor.y.saturating_add(dy),
+                        };
+                        let color = self
+                            .state
+                            .borrow()
+                            .session
+                            .pixel(p)
+                            .unwrap_or([0, 0, 0, 255]);
+                        let value = (u32::from(color[0]) << 16)
+                            | (u32::from(color[1]) << 8)
+                            | u32::from(color[2]);
+                        let mut cell = div().size(px(7.)).bg(rgb(value));
+                        if dx == 0 && dy == 0 {
+                            cell = cell.border_1().border_color(rgb(0x29cc57));
+                        }
+                        row = row.child(cell);
+                    }
+                    magnifier = magnifier.child(row);
+                }
+                if let Some(color) = self.state.borrow().session.pixel(cursor) {
+                    magnifier = magnifier
+                        .child(format!("{}, {}", cursor.x, cursor.y))
+                        .child(format!(
+                            "#{:02X}{:02X}{:02X} · {},{},{}",
+                            color[0], color[1], color[2], color[0], color[1], color[2]
+                        ));
+                }
+                root = root.child(magnifier);
+            }
+        }
+        if let Some(message) = message {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left_4()
+                    .bottom_4()
+                    .px_4()
+                    .py_2()
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .text_color(rgb(0x002107))
+                    .child(message),
+            );
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (
+        SharedCapture,
+        PhysicalRect,
+        Arc<RenderImage>,
+        Rc<Background>,
+    ) {
+        let monitor = PhysicalRect::new(0, 0, 600, 400).unwrap();
+        let state = Rc::new(RefCell::new(
+            CaptureWindows::new(vec![
+                Frame::new(monitor, vec![255; 600 * 400 * 4].into()).unwrap(),
+            ])
+            .unwrap(),
+        ));
+        state
+            .borrow_mut()
+            .session
+            .select(PhysicalRect::new(20, 20, 100, 80).unwrap())
+            .unwrap();
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(600, 400, image::Rgba([255, 255, 255, 255])),
+        )]));
+        (state, monitor, image, Rc::new(Background::new().unwrap()))
+    }
+
+    #[gpui::test]
+    fn recognition_action_keeps_the_snapshot_and_escape_releases_it(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (state, monitor, image, background) = fixture();
+        let state_for_window = state.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            Overlay::new(
+                state_for_window,
+                background,
+                monitor,
+                image,
+                Locale::English,
+                window,
+                cx,
+            )
+        });
+        cx.dispatch_action(RecognizePlaceholder);
+        assert!(
+            state
+                .borrow()
+                .message
+                .as_ref()
+                .unwrap()
+                .contains("Recognition")
+        );
+        assert!(state.borrow().session.has_snapshot());
+        cx.simulate_keystrokes("escape");
+        assert!(!state.borrow().session.has_snapshot());
+    }
+
+    #[gpui::test]
+    fn clicking_the_primary_menu_button_does_not_restart_selection(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (state, monitor, image, background) = fixture();
+        let state_for_window = state.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            Overlay::new(
+                state_for_window,
+                background,
+                monitor,
+                image,
+                Locale::English,
+                window,
+                cx,
+            )
+        });
+        let bounds = cx
+            .debug_bounds("recognition-menu")
+            .expect("recognition menu is visible");
+        let position = gpui::point(bounds.origin.x + px(20.), bounds.center().y);
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+        cx.simulate_click(position, gpui::Modifiers::default());
+        assert!(
+            state
+                .borrow()
+                .message
+                .as_ref()
+                .is_some_and(|message| message.contains("Recognition")),
+            "click at {position:?} in {bounds:?}; selection={:?}",
+            state.borrow().session.selection()
+        );
+        assert_eq!(
+            state.borrow().session.selection(),
+            Some(PhysicalRect::new(20, 20, 100, 80).unwrap())
+        );
+    }
+}

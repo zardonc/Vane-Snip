@@ -1,0 +1,26 @@
+# Implementation validation
+
+Validated on Windows x64 with Rust 1.101.0. Foundation commit: `fd4d10e`.
+The #2 implementation was validated as a working tree before its commit.
+
+`pwsh -File scripts/verify.ps1` passed formatting, full workspace/all-target
+type checking, Clippy with warnings denied, the active Windows SPDX dependency
+guard, 14 tests, and doctests. Test compilation runs separately; each test
+executable has a 60-second execution limit. The resolved test graph contains
+537 packages with a permitted license branch, without a GPL-family requirement.
+
+The first native `vane-snip.exe --smoke-test` passed: a real GPUI + Kit window,
+tray and one physical-monitor overlay opened, then capture was cancelled and
+the app exited successfully. This test does not change the clipboard or save
+the captured desktop. The final native smoke and independent review receipts
+are kept in `target/implementation-evidence` alongside complete command logs.
+
+The GPUI mouse-click regression reproduced the capsule's mouse press bubbling
+into the window selection handler. The handler now excludes the capsule region;
+the primary action click leaves the selection intact. Magnifier placement also
+avoids the capsule. Separate tests cover recognition action dispatch and Esc
+releasing the frozen frame.
+
+Refer to [capture acceptance](CAPTURE-ACCEPTANCE.md) for remaining real
+mixed-DPI, clipboard-consumer and file-dialog verification. These hardware and
+interactive checks have not been represented as automated passes.

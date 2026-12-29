@@ -1,3 +1,8 @@
+use crate::{
+    desktop::{DesktopEvent, DesktopTray},
+    native,
+    overlay::{self, SharedCapture},
+};
 use gpui::{
     Anchor, Context, Subscription, Task, Window, WindowAppearance, div, prelude::*, px, rgb,
 };
@@ -5,11 +10,21 @@ use gpui_kit::component::{
     Theme, ThemeMode,
     button::{Button, ButtonCustomVariant, ButtonVariants, DropdownButton},
 };
+use std::rc::Rc;
 use vane_core::{
+    config::{Preferences, SettingsDatabase},
     i18n::{Catalog, Locale, LocalePreference},
     runtime::Background,
     theme::{Appearance, MAX_TOP_BAR_ACTIONS, Palette, TOP_BAR_HEIGHT, ThemePreference},
 };
+
+pub struct ShellServices {
+    pub background: Rc<Background>,
+    pub database: SettingsDatabase,
+    pub preferences: Preferences,
+    pub tray: DesktopTray,
+    pub events: async_channel::Receiver<DesktopEvent>,
+}
 
 gpui::actions!(
     vane,
@@ -29,7 +44,13 @@ pub struct Shell {
     catalog: Catalog,
     system_language: String,
     status: &'static str,
-    _background: Background,
+    background: Rc<Background>,
+    database: SettingsDatabase,
+    tray: DesktopTray,
+    _events: Task<()>,
+    capture_pending: bool,
+    active: Option<SharedCapture>,
+    error: Option<String>,
     _appearance: Subscription,
     _startup: Task<()>,
     title_font: String,
@@ -38,8 +59,8 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(background: Background, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let result = background.dispatch(async { "worker_ready" });
+    pub fn new(services: ShellServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let result = services.background.dispatch(async { "worker_ready" });
         let startup = cx.spawn(async move |this, cx| {
             if let Ok(status) = result.recv().await {
                 let _ = this.update(cx, |view, cx| {
@@ -51,6 +72,26 @@ impl Shell {
         let appearance = cx.observe_window_appearance(window, |view, window, cx| {
             view.apply_theme(window, cx);
             cx.notify();
+        });
+        window.on_window_should_close(cx, |window, _| {
+            native::hide(window);
+            false
+        });
+        let handle = window.window_handle();
+        let events = services.events;
+        let event_task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                let _ = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |view, cx| match event {
+                        DesktopEvent::Capture => view.request_capture(window, cx),
+                        DesktopEvent::Open => native::show(window),
+                        DesktopEvent::Quit => {
+                            view.cancel_capture(cx);
+                            cx.quit();
+                        }
+                    })
+                });
+            }
         });
         let fonts = cx.text_system().all_font_names();
         let select_font = |candidates: &[&str]| {
@@ -65,12 +106,18 @@ impl Shell {
                 .to_string()
         };
         let view = Self {
-            theme: ThemePreference::System,
-            language: LocalePreference::System,
+            theme: services.preferences.theme,
+            language: services.preferences.language,
             catalog: Catalog::bundled(),
             system_language: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
             status: "loading",
-            _background: background,
+            background: services.background,
+            database: services.database,
+            error: services.tray.hotkey_error.clone(),
+            tray: services.tray,
+            _events: event_task,
+            capture_pending: false,
+            active: None,
             _appearance: appearance,
             _startup: startup,
             title_font: select_font(vane_core::theme::TITLE_FONTS),
@@ -110,16 +157,82 @@ impl Shell {
             Locale::Chinese => "zh-CN",
             Locale::English => "en",
         });
+        self.tray.set_locale(self.locale());
     }
     fn set_theme(&mut self, theme: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.database.save(&Preferences {
+            theme,
+            language: self.language,
+        }) {
+            self.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
         self.theme = theme;
         self.apply_theme(window, cx);
         cx.notify();
     }
     fn set_language(&mut self, language: LocalePreference, cx: &mut Context<Self>) {
+        if let Err(error) = self.database.save(&Preferences {
+            theme: self.theme,
+            language,
+        }) {
+            self.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
         self.language = language;
         self.apply_language();
         cx.notify();
+    }
+    pub fn request_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture_pending
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|state| state.borrow().session.has_snapshot())
+        {
+            return;
+        }
+        native::hide(window);
+        self.capture_pending = true;
+        self.error = None;
+        let frames = self.background.dispatch(async { native::freeze_desktop() });
+        let background = self.background.clone();
+        let locale = self.locale();
+        let main_window = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = match frames.recv().await {
+                Ok(Ok(frames)) => {
+                    let pending = cx.update(|cx| overlay::launch(frames, background, locale, cx));
+                    pending.await
+                }
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(anyhow::anyhow!(error.to_string())),
+            };
+            if result.is_err() {
+                let _ = main_window.update(cx, |_, window, _| native::show(window));
+            }
+            let _ = this.update(cx, |view, cx| {
+                view.capture_pending = false;
+                match result {
+                    Ok(state) => view.active = Some(state),
+                    Err(error) => view.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn cancel_capture(&mut self, cx: &mut gpui::App) {
+        if let Some(state) = self.active.take() {
+            overlay::close_all(&state, cx);
+        }
+    }
+    pub fn capture_window_count(&self) -> usize {
+        self.active
+            .as_ref()
+            .map_or(0, |state| state.borrow().windows.len())
     }
 }
 
@@ -236,6 +349,16 @@ impl Render for Shell {
                 v.set_language(LocalePreference::System, cx)
             }))
             .child(top_bar(actions, p))
+            .when_some(self.error.clone(), |view, error| {
+                view.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .bg(rgb(p.peach))
+                        .text_color(rgb(p.ink))
+                        .child(error),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -281,9 +404,8 @@ impl Render for Shell {
                                     ),
                             )
                             .child(pill("capture", self.text("start"), true, p, cx).on_click(
-                                cx.listener(|v, _, _, cx| {
-                                    v.status = "ready";
-                                    cx.notify();
+                                cx.listener(|v, _, w, cx| {
+                                    v.request_capture(w, cx);
                                 }),
                             )),
                     ),

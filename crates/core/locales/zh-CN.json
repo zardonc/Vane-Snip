@@ -1,0 +1,14 @@
+{
+  "capture": "框选截图", "open": "打开 Vane-Snip", "quit": "退出",
+  "title": "捕捉，表达清晰。", "subtitle": "为你的下一个想法，留一处清爽的空间。",
+  "start": "立即截图", "offline": "本地离线", "private": "画面始终由你掌握",
+  "remote": "需要时，再交给 AI", "ready": "已就绪", "loading": "正在启动…",
+  "worker_ready": "后台运行时已就绪", "theme": "主题", "light": "浅色", "dark": "深色",
+  "system": "跟随系统", "language": "语言", "english": "English", "chinese": "简体中文",
+  "copy": "复制", "save": "保存", "recognize": "识别", "annotate": "标注", "cancel": "取消",
+  "capture_hint": "拖动框选 · Enter 复制 · Esc 取消",
+  "future_recognition": "识别功能将在后续更新中开放。", "future_annotation": "标注功能将在后续更新中开放。",
+  "copied": "已复制到剪贴板", "saved": "图片已保存", "hotkey": "Ctrl + Shift + A",
+  "settings": "偏好设置", "error": "操作未能完成", "png": "PNG 图片", "jpeg": "JPEG 图片",
+  "webp": "WebP 图片", "done": "完成"
+}

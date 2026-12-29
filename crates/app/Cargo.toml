@@ -1,0 +1,17 @@
+[package]
+name = "vane-snip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui-kit.workspace = true
+vane-core.workspace = true
+sys-locale = "0.3"
+
+[lints]
+workspace = true

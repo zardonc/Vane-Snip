@@ -1,0 +1,15 @@
+{
+  "capture": "Capture", "open": "Open Vane-Snip", "quit": "Quit",
+  "title": "Capture. Make it clear.", "subtitle": "A quiet workspace for your next idea.",
+  "start": "Capture now", "offline": "Local & offline", "private": "Your screen stays with you",
+  "remote": "AI, when you choose", "ready": "Ready", "loading": "Starting…",
+  "worker_ready": "Background runtime ready", "theme": "Theme", "light": "Light", "dark": "Dark",
+  "system": "Follow system", "language": "Language", "english": "English", "chinese": "简体中文",
+  "copy": "Copy", "save": "Save", "recognize": "Recognize", "annotate": "Annotate", "cancel": "Cancel",
+  "capture_hint": "Drag to select · Enter to copy · Esc to cancel",
+  "future_recognition": "Recognition will be available in a later update.",
+  "future_annotation": "Annotation will be available in a later update.",
+  "copied": "Copied to clipboard", "saved": "Image saved", "hotkey": "Ctrl + Shift + A",
+  "settings": "Preferences", "error": "Could not complete the action", "png": "PNG image",
+  "jpeg": "JPEG image", "webp": "WebP image", "done": "Done"
+}

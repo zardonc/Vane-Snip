@@ -207,16 +207,14 @@ impl Node {
             for run in buffer.layout_runs() {
                 let offset: usize = lines.iter().take(run.line_i).map(|s| s.len() + 1).sum();
                 let line = lines[run.line_i];
-                if !line_starts.contains_key(&run.line_i) {
-                    if let Some(x) = run.cursor_position(&Cursor::new(run.line_i, 0)) {
-                        line_starts.insert(
-                            run.line_i,
-                            Point {
-                                x: origin.x + x,
-                                y: origin.y + run.line_top,
-                            },
-                        );
-                    }
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    line_starts.entry(run.line_i)
+                    && let Some(x) = run.cursor_position(&Cursor::new(run.line_i, 0))
+                {
+                    entry.insert(Point {
+                        x: origin.x + x,
+                        y: origin.y + run.line_top,
+                    });
                 }
                 if let Some(x) = run.cursor_position(&Cursor::new(run.line_i, line.len())) {
                     line_ends.insert(
@@ -269,11 +267,11 @@ impl Node {
             selected.sort_by_key(|range| (range.start, range.end));
             let mut merged: Vec<Range<usize>> = Vec::new();
             for range in selected {
-                if let Some(previous) = merged.last_mut() {
-                    if range.start <= previous.end {
-                        previous.end = previous.end.max(range.end);
-                        continue;
-                    }
+                if let Some(previous) = merged.last_mut()
+                    && range.start <= previous.end
+                {
+                    previous.end = previous.end.max(range.end);
+                    continue;
                 }
                 merged.push(range);
             }
@@ -1127,12 +1125,14 @@ mod ligature_tests {
         let run = buffer.layout_runs().next().unwrap();
         let mut centers = Vec::new();
         for (start, grapheme) in text.grapheme_indices(true) {
-            for (x, width) in run.highlight(
-                Cursor::new(0, start),
-                Cursor::new(0, start + grapheme.len()),
-            ) {
+            if let Some((x, width)) = run
+                .highlight(
+                    Cursor::new(0, start),
+                    Cursor::new(0, start + grapheme.len()),
+                )
+                .next()
+            {
                 centers.push((x + width / 2.0, start));
-                break;
             }
         }
         centers.sort_by(|a, b| a.0.total_cmp(&b.0));

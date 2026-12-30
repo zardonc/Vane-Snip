@@ -15,6 +15,7 @@ impl Editor {
         if let Some(edit) = self.editing.as_mut() {
             edit.buffer.replace(range, text, marked, selection);
             edit.anchor = None;
+            edit.caret_affinity = None;
             if let Some(node) = self.document.scene.node_mut(edit.id) {
                 node.text = edit.buffer.text.clone();
             }
@@ -63,6 +64,7 @@ impl Editor {
                 true
             }
             "left" | "right" | "home" | "end" => {
+                edit.caret_affinity = None;
                 let anchor = if shift {
                     *edit.anchor.get_or_insert(selected.start)
                 } else {
@@ -122,6 +124,38 @@ impl Editor {
                     })
             })
             .unwrap_or_default()
+    }
+    pub(super) fn active_caret(&self, index: usize) -> vane_core::editor::Point {
+        self.editing
+            .as_ref()
+            .and_then(|edit| edit.caret_affinity)
+            .filter(|(byte, point)| {
+                *byte == index
+                    && self
+                        .carets
+                        .iter()
+                        .any(|(i, p)| i == byte && p.x == point.x && p.y == point.y)
+            })
+            .map(|(_, point)| point)
+            .unwrap_or_else(|| self.caret(index))
+    }
+    pub(super) fn text_hit(
+        &self,
+        point: vane_core::editor::Point,
+    ) -> Option<(usize, vane_core::editor::Point)> {
+        let line_height = self
+            .editing
+            .as_ref()
+            .and_then(|edit| self.document.scene.node(edit.id))
+            .map(|node| node.style.font_size * 1.25)
+            .unwrap_or(0.);
+        self.carets.iter().copied().min_by(|(_, a), (_, b)| {
+            (a.y + line_height / 2. - point.y)
+                .abs()
+                .total_cmp(&(b.y + line_height / 2. - point.y).abs())
+                .then_with(|| b.y.total_cmp(&a.y))
+                .then_with(|| (a.x - point.x).abs().total_cmp(&(b.x - point.x).abs()))
+        })
     }
 }
 impl EntityInputHandler for Editor {
@@ -193,7 +227,7 @@ impl EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         let edit = self.editing.as_ref()?;
         let bytes = edit.buffer.from_utf16(range);
-        let p = self.caret(bytes.start);
+        let p = self.active_caret(bytes.start);
         let font = self.document.scene.node(edit.id)?.style.font_size;
         Some(Bounds::new(
             self.stage.origin + point(px(p.x * self.zoom), px(p.y * self.zoom)),
@@ -208,12 +242,7 @@ impl EntityInputHandler for Editor {
     ) -> Option<usize> {
         let edit = self.editing.as_ref()?;
         let p = self.physical(p);
-        let byte = self
-            .carets
-            .iter()
-            .min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
-            .map(|(byte, _)| *byte)
-            .unwrap_or(0);
+        let byte = self.text_hit(p).map(|(byte, _)| byte).unwrap_or(0);
         Some(edit.buffer.to_utf16(byte..byte).start)
     }
     fn set_selected_text_range(
@@ -225,6 +254,7 @@ impl EntityInputHandler for Editor {
         if let Some(edit) = self.editing.as_mut() {
             edit.buffer.selection = edit.buffer.from_utf16(range);
             edit.anchor = None;
+            edit.caret_affinity = None;
         }
         window.notify_text_selection_changed(&self.focus);
         cx.notify();

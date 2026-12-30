@@ -200,6 +200,7 @@ pub(super) struct TextEditing {
     pub before: EditorScene,
     pub buffer: vane_core::editor::TextBuffer,
     pub anchor: Option<usize>,
+    pub caret_affinity: Option<(usize, Point)>,
 }
 #[derive(Clone, Copy)]
 enum ExportAction {
@@ -451,15 +452,11 @@ impl Editor {
                 .node(edit.id)
                 .is_some_and(|node| node.bounds().contains(p, 0.))
         {
-            let byte = self
-                .carets
-                .iter()
-                .min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
-                .map(|(byte, _)| *byte)
-                .unwrap_or(0);
+            let (byte, position) = self.text_hit(p).unwrap_or((0, p));
             if let Some(edit) = self.editing.as_mut() {
                 edit.buffer.selection = byte..byte;
                 edit.anchor = None;
+                edit.caret_affinity = Some((byte, position));
             }
             self.text_drag = Some(byte);
             native::capture_mouse(window);
@@ -519,6 +516,7 @@ impl Editor {
                 before,
                 buffer: vane_core::editor::TextBuffer::default(),
                 anchor: None,
+                caret_affinity: None,
             });
             window.notify_text_input_changed(&self.focus);
             self.changed(cx);
@@ -535,15 +533,11 @@ impl Editor {
     fn moved(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.physical(event.position);
         if let Some(anchor) = self.text_drag {
-            let byte = self
-                .carets
-                .iter()
-                .min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
-                .map(|(byte, _)| *byte)
-                .unwrap_or(anchor);
+            let (byte, position) = self.text_hit(p).unwrap_or((anchor, p));
             if let Some(edit) = self.editing.as_mut() {
                 edit.buffer.selection = anchor.min(byte)..anchor.max(byte);
                 edit.anchor = Some(anchor);
+                edit.caret_affinity = Some((byte, position));
                 window.notify_text_selection_changed(&self.focus);
                 cx.notify();
             }
@@ -608,6 +602,7 @@ impl Editor {
             before: self.document.scene.clone(),
             buffer: vane_core::editor::TextBuffer::new(node.text.clone()),
             anchor: None,
+            caret_affinity: None,
         });
         window.notify_text_input_changed(&self.focus);
         self.changed(cx);
@@ -1292,7 +1287,7 @@ impl Render for Editor {
                                 } else {
                                     selection.end
                                 };
-                                let pos = view.caret(active);
+                                let pos = view.active_caret(active);
                                 let h = view
                                     .document
                                     .scene
@@ -1602,6 +1597,7 @@ impl Render for Editor {
                 if let Some(edit) = v.editing.as_mut() {
                     edit.buffer.selection = 0..edit.buffer.text.len();
                     edit.anchor = Some(0);
+                    edit.caret_affinity = None;
                     w.notify_text_selection_changed(&v.focus);
                     cx.notify();
                 }
@@ -1781,6 +1777,88 @@ mod tests {
         cx.update(|w, cx| w.click("editor-zoom", cx));
         cx.simulate_keystrokes("home enter");
         view.read_with(cx, |v, _| assert!(v.zoom_adjust < 1.));
+    }
+    #[gpui::test]
+    fn click_and_native_hit_test_stay_on_the_short_visual_line(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abcdefghijklmnopqrstuvwx\nx");
+        let click = view.read_with(cx, |v, _| {
+            let last = v.carets.iter().find(|(i, _)| *i == 26).unwrap().1;
+            stage.origin + point(px((last.x + 150.) * v.zoom), px((last.y + 3.) * v.zoom))
+        });
+        cx.simulate_click(click, Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 26..26);
+                assert_eq!(v.character_index_for_point(click, window, cx), Some(26));
+            })
+        });
+    }
+    #[gpui::test]
+    fn clicking_the_end_of_a_wrapped_line_places_native_caret_there(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input(
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+        );
+        let (boundary, previous_end, zoom) = view.read_with(cx, |v, _| {
+            let (index, p) = v
+                .carets
+                .iter()
+                .copied()
+                .find(|(i, p)| *i > 0 && v.carets.iter().any(|(j, q)| i == j && q.y > p.y + 1.))
+                .unwrap();
+            (index, p, v.zoom)
+        });
+        let click =
+            stage.origin + point(px(previous_end.x * zoom), px((previous_end.y + 3.) * zoom));
+        cx.simulate_click(click, Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(
+                    v.editing.as_ref().unwrap().buffer.selection,
+                    boundary..boundary
+                );
+                let actual = v
+                    .bounds_for_range(boundary..boundary, v.stage, window, cx)
+                    .unwrap();
+                assert!(
+                    (f32::from(actual.origin.y - stage.origin.y) - previous_end.y * zoom).abs()
+                        < 0.1
+                );
+            })
+        });
+        let next_start = view.read_with(cx, |v, _| {
+            v.carets
+                .iter()
+                .find(|(i, p)| *i == boundary && p.y > previous_end.y + 1.)
+                .unwrap()
+                .1
+        });
+        let next_click =
+            stage.origin + point(px(next_start.x * zoom), px((next_start.y + 3.) * zoom));
+        cx.simulate_click(next_click, Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(
+                    v.editing.as_ref().unwrap().buffer.selection,
+                    boundary..boundary
+                );
+                let actual = v
+                    .bounds_for_range(boundary..boundary, v.stage, window, cx)
+                    .unwrap();
+                assert!(
+                    (f32::from(actual.origin.y - stage.origin.y) - next_start.y * zoom).abs() < 0.1
+                );
+            })
+        });
     }
     #[gpui::test]
     fn selection_highlights_the_character_before_a_soft_wrap(cx: &mut gpui::TestAppContext) {

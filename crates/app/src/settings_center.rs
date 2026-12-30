@@ -288,7 +288,7 @@ pub fn render_with_actions(
                         std::path::PathBuf::from(value.as_str())
                     };
                     if let Err(error) = v.settings.save_directory(directory) {
-                        v.error = Some(error.to_string());
+                        v.error = Some(v.catalog_error(&error));
                     }
                     cx.notify();
                 });
@@ -515,6 +515,85 @@ pub fn render_with_actions(
 mod tests {
     use super::*;
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    #[gpui::test]
+    fn save_directory_input_localizes_validation_and_preserves_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        for language in [LocalePreference::Chinese, LocalePreference::English] {
+            let root = tempfile::tempdir().unwrap();
+            let database = vane_core::config::SettingsDatabase::open(root.path()).unwrap();
+            let mut settings = vane_core::settings::SettingsService::new(database).unwrap();
+            let directory = root.path().join("screenshots");
+            settings.save_directory(directory.clone()).unwrap();
+            let preferences = vane_core::config::SettingsDatabase::open(root.path())
+                .unwrap()
+                .load()
+                .unwrap();
+            let (tray, events) = crate::desktop::DesktopTray::new(language.resolve("en")).unwrap();
+            let services = crate::shell::ShellServices {
+                background: std::rc::Rc::new(vane_core::runtime::Background::new().unwrap()),
+                settings,
+                preferences,
+                tray,
+                events,
+            };
+            let (view, cx) = cx.add_window_view(move |window, cx| Shell::new(services, window, cx));
+            cx.simulate_resize(gpui::size(px(1100.), px(800.)));
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| view.set_language(language, cx));
+            });
+            cx.run_until_parked();
+            let capture_page = cx.update(|window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|element| {
+                        element.label()
+                            == Some(
+                                Catalog::bundled().text(language.resolve("en"), "capture_settings"),
+                            )
+                    })
+                    .expect("the capture Settings navigation is visible")
+            });
+            cx.simulate_click(capture_page.bounds().center(), Modifiers::default());
+            cx.run_until_parked();
+            let editor = cx.update(|window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .filter(|element| element.path().contains(&"save-directory".into()))
+                    .max_by_key(|element| element.path().len())
+                    .expect("the actual Settings directory input is visible")
+            });
+            cx.simulate_click(editor.bounds().center(), Modifiers::default());
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("r");
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| view.read(cx).error.clone()),
+                Some(
+                    Catalog::bundled()
+                        .text(language.resolve("en"), "error_absolute_directory")
+                        .into()
+                )
+            );
+            assert_eq!(
+                cx.update(|_, cx| view.read(cx).settings.current().save_directory.clone()),
+                Some(directory.clone())
+            );
+            assert_eq!(
+                vane_core::settings::SettingsService::new(
+                    vane_core::config::SettingsDatabase::open(root.path()).unwrap()
+                )
+                .unwrap()
+                .current()
+                .save_directory
+                .clone(),
+                Some(directory)
+            );
+            cx.update(|window, _| window.remove_window());
+            drop(view);
+        }
+    }
     #[gpui::test]
     fn changing_theme_through_settings_controls_persists_after_reopen(
         cx: &mut gpui::TestAppContext,

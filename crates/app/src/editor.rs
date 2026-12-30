@@ -222,6 +222,7 @@ pub struct Editor {
     tool: Tool,
     styles: [Style; 6],
     drag: Option<Drag>,
+    text_drag: Option<usize>,
     pub(super) stage: Bounds<gpui::Pixels>,
     pub(super) zoom: f32,
     zoom_adjust: f32,
@@ -283,6 +284,7 @@ impl Editor {
             tool: Tool::Rectangle,
             styles: cx.global::<Editors>().styles.clone(),
             drag: None,
+            text_drag: None,
             stage: Bounds::default(),
             zoom: 1.,
             zoom_adjust: 1.,
@@ -459,6 +461,8 @@ impl Editor {
                 edit.buffer.selection = byte..byte;
                 edit.anchor = None;
             }
+            self.text_drag = Some(byte);
+            native::capture_mouse(window);
             window.notify_text_selection_changed(&self.focus);
             cx.notify();
             return;
@@ -528,8 +532,23 @@ impl Editor {
             native::capture_mouse(window);
         }
     }
-    fn moved(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+    fn moved(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.physical(event.position);
+        if let Some(anchor) = self.text_drag {
+            let byte = self
+                .carets
+                .iter()
+                .min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
+                .map(|(byte, _)| *byte)
+                .unwrap_or(anchor);
+            if let Some(edit) = self.editing.as_mut() {
+                edit.buffer.selection = anchor.min(byte)..anchor.max(byte);
+                edit.anchor = Some(anchor);
+                window.notify_text_selection_changed(&self.focus);
+                cx.notify();
+            }
+            return;
+        }
         let Some(drag) = &self.drag else {
             return;
         };
@@ -564,6 +583,9 @@ impl Editor {
         self.changed(cx);
     }
     fn up(&mut self, event: &gpui::MouseUpEvent, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.text_drag.take().is_some() {
+            native::release_mouse();
+        }
         if event.button == MouseButton::Left
             && let Some(drag) = self.drag.take()
         {
@@ -591,6 +613,9 @@ impl Editor {
         self.changed(cx);
     }
     pub(super) fn finish_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_drag.take().is_some() {
+            native::release_mouse();
+        }
         if let Some(drag) = self.drag.take() {
             native::release_mouse();
             self.document.commit(drag.before);
@@ -1239,11 +1264,14 @@ impl Render for Editor {
                     },
                     move |bounds, _, window, cx| {
                         let move_weak = paint_weak.clone();
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble {
-                                let _ = move_weak.update(cx, |view, cx| view.moved(event, cx));
-                            }
-                        });
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Bubble {
+                                    let _ = move_weak
+                                        .update(cx, |view, cx| view.moved(event, window, cx));
+                                }
+                            },
+                        );
                         let up_weak = paint_weak.clone();
                         window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble {
@@ -1277,7 +1305,15 @@ impl Render for Editor {
                                         continue;
                                     }
                                     let start = view.caret(byte);
-                                    let end = view.caret(byte + ch.len_utf8());
+                                    let end = view
+                                        .carets
+                                        .iter()
+                                        .find(|(index, point)| {
+                                            *index == byte + ch.len_utf8()
+                                                && (point.y - start.y).abs() < 1.0
+                                        })
+                                        .map(|(_, point)| *point)
+                                        .unwrap_or_else(|| view.caret(byte + ch.len_utf8()));
                                     if (start.y - end.y).abs() < 1.0 && end.x > start.x {
                                         window.paint_quad(gpui::fill(
                                             Bounds::new(
@@ -1745,6 +1781,81 @@ mod tests {
         cx.update(|w, cx| w.click("editor-zoom", cx));
         cx.simulate_keystrokes("home enter");
         view.read_with(cx, |v, _| assert!(v.zoom_adjust < 1.));
+    }
+    #[gpui::test]
+    fn selection_highlights_the_character_before_a_soft_wrap(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input(
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+        );
+        let (start, end, zoom) = view.update(cx, |v, cx| {
+            let (boundary, line_end) = v
+                .carets
+                .iter()
+                .copied()
+                .find(|(byte, p)| {
+                    *byte > 0
+                        && v.carets
+                            .iter()
+                            .any(|(other, q)| other == byte && q.y > p.y + 1.)
+                })
+                .expect("text must wrap onto a second visual line");
+            let start = v
+                .carets
+                .iter()
+                .find(|(byte, p)| *byte == boundary - 1 && (p.y - line_end.y).abs() < 1.)
+                .unwrap()
+                .1;
+            v.editing.as_mut().unwrap().buffer.selection = boundary - 1..boundary;
+            cx.notify();
+            (start, line_end, v.zoom)
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            assert!(window.painted_quads().iter().any(|q| {
+                q.background == gpui::solid_background(gpui::rgba(0x4788ff55))
+                    && (q.bounds.origin.x.0 - (f32::from(stage.origin.x) + start.x * zoom) * scale).abs() < 1.
+                    && (q.bounds.size.width.0 - (end.x - start.x) * zoom * scale).abs() < 1.
+            }), "selected character at the end of the wrapped line should be highlighted: start={start:?}, end={end:?}, stage={stage:?}, zoom={zoom}, scale={scale}, quads={:?}", window.painted_quads().iter().filter(|q| q.background == gpui::solid_background(gpui::rgba(0x4788ff55))).collect::<Vec<_>>());
+        });
+    }
+    #[gpui::test]
+    fn dragging_over_text_selects_and_replaces_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc");
+        let (start, end) = view.read_with(cx, |v, _| {
+            let point_for = |i| {
+                let p = v.carets.iter().find(|(byte, _)| *byte == i).unwrap().1;
+                stage.origin + point(px(p.x * v.zoom), px((p.y + 3.) * v.zoom))
+            };
+            (point_for(0), point_for(3))
+        });
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 0..3)
+        });
+        cx.simulate_mouse_down(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(start, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, None, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 0..3)
+        });
+        cx.simulate_input("x");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "x")
+        });
     }
     #[gpui::test]
     fn text_selection_expands_shrinks_and_replaces(cx: &mut gpui::TestAppContext) {

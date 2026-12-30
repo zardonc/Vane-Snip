@@ -43,8 +43,16 @@ both light and dark themes for Capture and each split-button half in all three
 states. The full verification passed with 16 tests and doctests; complete logs
 are retained as `target/implementation-evidence/color-fix-verification.log`.
 
-Final independent Standards and Spec rechecks of the primary-color fix were
-requested on `c3cd95b`, but both reviewer runs exhausted retries with
-`429 Too Many Requests`. Their availability failure is not a review pass. The
-original findings have been addressed and regression-tested; independent review
-of this final correction remains outstanding.
+The first final independent rechecks on `c3cd95b` exhausted retries with
+`429 Too Many Requests`. The requested retries reviewed `e442e52`: Standards
+reported no new findings and confirmed its original findings remain resolved;
+Spec confirmed the primary-color finding resolved and found one additional P2.
+
+The white magnifier inherited `#FAFAFA` label text from the Kit Root in dark
+mode. A native regression under the actual Kit Root reproduced that unreadable
+combination. The shared magnifier panel now sets explicit `#002107` text on its
+white background, and the same regression passes in both light and dark modes
+with opaque text and at least 7:1 contrast. The full verification passed with
+17 tests and doctests; complete logs are retained as
+`target/implementation-evidence/magnifier-fix-verification.log`. Independent
+recheck of this last correction is pending.

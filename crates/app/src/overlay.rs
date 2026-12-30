@@ -588,22 +588,10 @@ impl Render for Overlay {
                 (12. * scale) as i32,
                 avoid,
             ) {
-                let mut magnifier = div()
+                let mut magnifier = magnifier_panel()
                     .absolute()
                     .left(px((panel.x - self.monitor.x) as f32 / scale))
-                    .top(px((panel.y - self.monitor.y) as f32 / scale))
-                    .w(px(176.))
-                    .h(px(132.))
-                    .p_2()
-                    .rounded_lg()
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgb(0xe4e4e4))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .font_family("Consolas")
-                    .text_xs();
+                    .top(px((panel.y - self.monitor.y) as f32 / scale));
                 for dy in -4..=4 {
                     let mut row = div().flex().justify_center();
                     for dx in -4..=4 {
@@ -657,9 +645,86 @@ impl Render for Overlay {
     }
 }
 
+fn magnifier_panel() -> gpui::Div {
+    div()
+        .w(px(176.))
+        .h(px(132.))
+        .p_2()
+        .rounded_lg()
+        .bg(rgb(0xffffff))
+        .text_color(rgb(0x002107))
+        .border_1()
+        .border_color(rgb(0xe4e4e4))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .font_family("Consolas")
+        .text_xs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{
+        base::Root,
+        component::{Theme, ThemeMode},
+    };
+    use std::cell::Cell;
+    use vane_core::theme::ColorContrast;
+
+    struct MagnifierHarness {
+        text_color: Rc<Cell<Option<gpui::Hsla>>>,
+    }
+
+    impl Render for MagnifierHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text_color = self.text_color.clone();
+            magnifier_panel()
+                .child("20, 30")
+                .child("#123456 · 18,52,86")
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            text_color.set(Some(window.text_style().color));
+                        },
+                    )
+                    .size(px(1.)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn magnifier_labels_remain_readable_under_kit_root_in_both_themes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let text_color = Rc::new(Cell::new(None));
+        let observed = text_color.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_| MagnifierHarness {
+                text_color: observed,
+            });
+            Root::new(view, window, cx)
+        });
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|window, cx| Theme::change(mode, Some(window), cx));
+            text_color.set(None);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let color = text_color
+                .get()
+                .expect("magnifier label text style was painted")
+                .to_rgb();
+            let actual = ((color.r * 255.).round() as u32) << 16
+                | ((color.g * 255.).round() as u32) << 8
+                | (color.b * 255.).round() as u32;
+            assert_eq!(color.a, 1.0);
+            assert!(
+                actual.contrast(0xffffff) >= 7.0,
+                "{mode:?} magnifier text #{actual:06X} on white"
+            );
+        }
+    }
 
     fn fixture() -> (
         SharedCapture,

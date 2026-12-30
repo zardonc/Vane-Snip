@@ -12,7 +12,9 @@ mod overlay;
 mod preview;
 mod recognition;
 mod recognition_input;
+mod settings_center;
 mod shell;
+mod window_capture;
 mod windows_ocr;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};
@@ -68,6 +70,7 @@ fn main() -> anyhow::Result<()> {
     };
     let database = SettingsDatabase::open(&data)?;
     let preferences = database.load()?;
+    let settings = vane_core::settings::SettingsService::new(database)?;
     let locale = preferences
         .language
         .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into()));
@@ -116,7 +119,7 @@ fn main() -> anyhow::Result<()> {
             };
             let services = shell::ShellServices {
                 background,
-                database,
+                settings,
                 preferences,
                 tray,
                 events,

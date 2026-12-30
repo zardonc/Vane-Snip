@@ -35,6 +35,16 @@ struct Registry {
 struct RecognitionWindows(Rc<RefCell<Registry>>);
 impl Global for RecognitionWindows {}
 
+#[cfg(test)]
+pub(crate) fn latest_input(cx: &App) -> Option<(RecognitionMode, Arc<Raster>)> {
+    let registry = cx.global::<RecognitionWindows>().0.borrow();
+    let view = registry.windows.last()?.1.upgrade()?;
+    let view = view.read(cx);
+    let cache = view.manager.image_weak()?.upgrade()?;
+    let image = cache.lock().ok()?.as_ref()?.clone();
+    Some((view.mode, image))
+}
+
 /// Default single-window refresh; pinned windows keep their own source. No raster is persisted.
 pub fn recognize(
     raster: Raster,

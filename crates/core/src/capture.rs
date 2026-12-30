@@ -174,6 +174,7 @@ pub struct CaptureSession {
     selection: Option<PhysicalRect>,
     drag: Option<Drag>,
     finished: bool,
+    window_frame: Option<Frame>,
 }
 impl CaptureSession {
     pub fn new(frames: Vec<Frame>) -> anyhow::Result<Self> {
@@ -197,6 +198,7 @@ impl CaptureSession {
             selection: None,
             drag: None,
             finished: false,
+            window_frame: None,
         })
     }
     pub fn frames(&self) -> &[Frame] {
@@ -228,6 +230,7 @@ impl CaptureSession {
             return;
         }
         self.drag = Some(Drag::Draw(self.clamp(p)));
+        self.window_frame = None;
         self.selection = None;
         self.finished = false;
     }
@@ -300,8 +303,16 @@ impl CaptureSession {
             "Selection is outside the frozen desktop"
         );
         self.selection = Some(rect);
+        self.window_frame = None;
         self.finished = true;
         Ok(())
+    }
+    /// Install an acquired window buffer while retaining the frozen desktop for a new region.
+    pub fn select_window_frame(&mut self, frame: Frame) {
+        self.selection = Some(frame.bounds);
+        self.window_frame = Some(frame);
+        self.drag = None;
+        self.finished = true;
     }
     pub fn crop(&self) -> anyhow::Result<Raster> {
         ensure!(
@@ -309,6 +320,13 @@ impl CaptureSession {
             "No completed selection"
         );
         let selection = self.selection.context("Selection is empty")?;
+        if let Some(frame) = &self.window_frame
+            && selection.intersect(frame.bounds) == Some(selection)
+        {
+            let mut window = Self::new(vec![frame.clone()])?;
+            window.select(selection)?;
+            return window.crop();
+        }
         let mut rgba = vec![0; pixel_bytes(selection.width, selection.height)?];
         let mut overlaps = false;
         for frame in &self.frames {
@@ -362,6 +380,7 @@ impl CaptureSession {
     }
     pub fn complete(&mut self) {
         self.frames.clear();
+        self.window_frame = None;
         self.selection = None;
         self.drag = None;
         self.finished = false;

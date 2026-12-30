@@ -27,5 +27,14 @@
   "no_text": "No text found. Try a clearer image or switch to QR codes.", "open_web": "Open in browser", "copy_result": "Copy result",
   "merge_lines": "Join wrapped lines", "result_private": "Local processing · image released when this window closes",
   "open_image": "Open local image", "paste_image": "Recognize clipboard image", "clipboard_no_image": "The clipboard contains no supported image. Copy an image or open a local file.",
-  "ocr_missing_languages": "No Windows OCR language is installed. Open Windows Settings → Time & language → Language & region → Language options, install Basic typing / OCR for your language, then retry. No model is downloaded by Vane-Snip."
+  "ocr_missing_languages": "No Windows OCR language is installed. Open Windows Settings → Time & language → Language & region → Language options, install Basic typing / OCR for your language, then retry. No model is downloaded by Vane-Snip.",
+  "general_settings": "General", "appearance_settings": "Language and appearance",
+  "capture_settings": "Capture", "hotkey_settings": "Shortcuts", "fullscreen_settings": "Fullscreen capture",
+  "fullscreen_scope": "Capture range", "cursor_monitor": "Monitor under the cursor", "all_monitors": "All monitors as one image",
+  "fullscreen_output": "After fullscreen capture", "show_menu": "Show quick actions", "silent_copy": "Copy silently + tray notice", "silent_save": "Save silently + tray notice",
+  "fullscreen_feedback": "A brief green border confirms the capture.", "save_directory": "Silent save folder",
+  "global_keys": "Global shortcuts", "capture_keys": "Inside the capture overlay",
+  "key_region": "Region capture", "key_fullscreen": "Fullscreen capture", "key_window": "Window capture",
+  "recording_keys": "Press keys · Esc cancels", "unbound": "Click to record", "restore_default": "Default", "clear": "Clear",
+  "key_conflict": "Shortcut conflict", "pin_settings": "Pin settings", "settings_pinned": "Settings pinned"
 }

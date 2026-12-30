@@ -24,5 +24,14 @@
   "no_text": "未找到文字，请尝试更清晰的图片或切换二维码模式。", "open_web": "浏览器打开", "copy_result": "复制结果",
   "merge_lines": "合并孤立断行", "result_private": "本地处理 · 关闭窗口即释放图片",
   "open_image": "打开本地图片", "paste_image": "粘贴剪贴板图片识别", "clipboard_no_image": "剪贴板中没有支持的图片，请复制图片或打开本地文件。",
-  "ocr_missing_languages": "未安装 Windows OCR 识别语言。请打开 Windows 设置 → 时间和语言 → 语言和区域 → 语言选项，安装所需语言的基本输入／OCR 组件后重试。Vane-Snip 不会下载模型。"
+  "ocr_missing_languages": "未安装 Windows OCR 识别语言。请打开 Windows 设置 → 时间和语言 → 语言和区域 → 语言选项，安装所需语言的基本输入／OCR 组件后重试。Vane-Snip 不会下载模型。",
+  "general_settings": "常规", "appearance_settings": "语言与主题",
+  "capture_settings": "截图偏好", "hotkey_settings": "快捷键", "fullscreen_settings": "全屏截图",
+  "fullscreen_scope": "截图范围", "cursor_monitor": "鼠标所在显示器", "all_monitors": "合并所有显示器",
+  "fullscreen_output": "全屏截图后", "show_menu": "显示快捷操作菜单", "silent_copy": "静默复制并提醒", "silent_save": "静默保存并提醒",
+  "fullscreen_feedback": "短暂绿色边框确认截图完成。", "save_directory": "静默保存目录",
+  "global_keys": "全局快捷键", "capture_keys": "截图覆盖层内",
+  "key_region": "区域截图", "key_fullscreen": "全屏截图", "key_window": "窗口截图",
+  "recording_keys": "按下快捷键 · Esc 取消", "unbound": "点击录制", "restore_default": "恢复默认", "clear": "清除",
+  "key_conflict": "快捷键冲突", "pin_settings": "钉住设置", "settings_pinned": "设置已钉住"
 }

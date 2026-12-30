@@ -74,13 +74,19 @@ impl SettingsDatabase {
         let mut connection = Connection::open(directory.join("settings.sqlite3"))?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 1 {
+        if version > 2 {
             bail!("Settings database was created by a newer Vane-Snip version");
         }
         if version == 0 {
             let transaction = connection.transaction()?;
             transaction.execute_batch("CREATE TABLE preferences (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);")?;
             transaction.pragma_update(None, "user_version", 1)?;
+            transaction.commit()?;
+        }
+        if version < 2 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch("CREATE TABLE application_settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);")?;
+            transaction.pragma_update(None, "user_version", 2)?;
             transaction.commit()?;
         }
         Ok(Self { connection })
@@ -99,6 +105,27 @@ impl SettingsDatabase {
     }
     pub fn save(&self, preferences: &Preferences) -> anyhow::Result<()> {
         self.connection.execute("INSERT INTO preferences(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(preferences)?])?;
+        Ok(())
+    }
+    pub fn load_application(&self) -> anyhow::Result<crate::settings::ApplicationSettings> {
+        let json: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT value FROM application_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(json) => Ok(serde_json::from_str(&json).context("capture settings are damaged")?),
+            None => Ok(crate::settings::ApplicationSettings::default()),
+        }
+    }
+    pub fn save_application(
+        &self,
+        settings: &crate::settings::ApplicationSettings,
+    ) -> anyhow::Result<()> {
+        self.connection.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(settings)?])?;
         Ok(())
     }
 }

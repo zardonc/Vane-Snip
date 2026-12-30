@@ -235,6 +235,79 @@ impl Shell {
             .as_ref()
             .map_or(0, |state| state.borrow().windows.len())
     }
+    fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path =
+            native::hwnd(window).and_then(|owner| crate::recognition_input::choose(owner as usize));
+        match path {
+            Ok(Some(path)) => {
+                let image = self
+                    .background
+                    .dispatch(async move { crate::recognition_input::read(&path) });
+                self.recognize_input(image, cx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+    fn paste_image(&mut self, cx: &mut Context<Self>) {
+        let background = self.background.clone();
+        let clipboard = cx.read_from_clipboard_async();
+        cx.spawn(async move |this, cx| {
+            let bytes = clipboard.await.ok().flatten().and_then(|item| {
+                item.into_entries().find_map(|entry| match entry {
+                    gpui::ClipboardEntry::Image(image) => Some(image.bytes().to_vec()),
+                    _ => None,
+                })
+            });
+            let _ = this.update(cx, |view, cx| {
+                if let Some(bytes) = bytes {
+                    let image = background
+                        .dispatch(async move { crate::recognition_input::decode(&bytes) });
+                    view.recognize_input(image, cx);
+                } else {
+                    view.error = Some(view.text("clipboard_no_image"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn recognize_input(
+        &mut self,
+        image: async_channel::Receiver<anyhow::Result<vane_core::ports::Raster>>,
+        cx: &mut Context<Self>,
+    ) {
+        let background = self.background.clone();
+        let locale = self.locale();
+        cx.spawn(async move |this, cx| {
+            let result = match image.recv().await {
+                Ok(Ok(image)) => {
+                    cx.update(|cx| {
+                        crate::recognition::recognize(
+                            image,
+                            vane_core::recognition::RecognitionMode::Text,
+                            background,
+                            locale,
+                            cx,
+                        )
+                    })
+                    .await
+                }
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(anyhow::anyhow!(error.to_string())),
+            };
+            if let Err(error) = result {
+                let _ = this.update(cx, |view, cx| {
+                    view.error = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 fn configure_primary_buttons(theme: &mut Theme, palette: Palette) {
@@ -378,6 +451,19 @@ impl Render for Shell {
                         div()
                             .flex()
                             .gap_2()
+                            .child(
+                                pill("open-local-image", self.text("open_image"), false, p, cx)
+                                    .on_click(cx.listener(|v, _, w, cx| v.open_image(w, cx))),
+                            )
+                            .child(
+                                pill("paste-image", self.text("paste_image"), false, p, cx)
+                                    .on_click(cx.listener(|v, _, _, cx| v.paste_image(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
                             .child(badge(self.text("offline"), p.sage, p))
                             .child(badge(self.text("private"), p.aqua, p))
                             .child(badge(self.text("remote"), p.peach, p)),
@@ -449,10 +535,7 @@ mod tests {
                         DropdownButton::new("recognize-dropdown")
                             .button(pill("recognize-button", "Recognize", true, palette, cx))
                             .dropdown_menu_with_anchor(Anchor::TopLeft, |menu, _, _| {
-                                menu.menu(
-                                    "Recognize",
-                                    Box::new(crate::overlay::RecognizePlaceholder),
-                                )
+                                menu.menu("Recognize", Box::new(crate::overlay::ExtractText))
                             }),
                     ),
                 )

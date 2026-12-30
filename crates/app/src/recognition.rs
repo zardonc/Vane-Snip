@@ -1,0 +1,633 @@
+//! Independent ephemeral recognition windows; entry point also accepts sanitized editor rasters.
+use crate::{shell::pill, windows_ocr::WindowsOcr};
+use gpui::{
+    Anchor, AnyWindowHandle, App, Context, Global, Task, WeakEntity, Window, div, prelude::*, px,
+    rgb,
+};
+use gpui_kit::component::{
+    button::{DropdownButton, Toggle},
+    clipboard::Clipboard,
+    spinner::Spinner,
+    text::TextView,
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+use vane_core::theme::{Appearance, Palette};
+use vane_core::{
+    i18n::{Catalog, Locale},
+    ports::Raster,
+    recognition::{
+        OcrManager, RecognitionMode, RecognitionOutput, RecognitionRequest, postprocess_text,
+        safe_web_url,
+    },
+    runtime::Background,
+};
+
+gpui::actions!(result_menu, [ExtractText, DecodeQr]);
+
+type Input = (Raster, RecognitionMode, Rc<Background>, Locale);
+#[derive(Default)]
+struct Registry {
+    windows: Vec<(AnyWindowHandle, WeakEntity<ResultWindow>)>,
+    opening: bool,
+    waiting: Option<Input>,
+}
+#[derive(Clone, Default)]
+struct RecognitionWindows(Rc<RefCell<Registry>>);
+impl Global for RecognitionWindows {}
+
+/// Default single-window refresh; pinned windows keep their own source. No raster is persisted.
+pub fn recognize(
+    raster: Raster,
+    mode: RecognitionMode,
+    background: Rc<Background>,
+    locale: Locale,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    if !cx.has_global::<RecognitionWindows>() {
+        cx.set_global(RecognitionWindows::default());
+    }
+    let registry = cx.global::<RecognitionWindows>().0.clone();
+    {
+        let mut state = registry.borrow_mut();
+        let live_windows = cx.windows();
+        state
+            .windows
+            .retain(|(handle, view)| live_windows.contains(handle) && view.upgrade().is_some());
+        for (handle, view) in state.windows.iter().rev() {
+            if let Some(view) = view.upgrade()
+                && !view.read(cx).pinned
+            {
+                let result = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.replace(raster, mode, background, locale, cx)
+                    });
+                    window.activate_window();
+                });
+                return Task::ready(result.map(|_| ()));
+            }
+        }
+        if state.opening {
+            state.waiting = Some((raster, mode, background, locale));
+            return Task::ready(Ok(()));
+        }
+        state.opening = true;
+    }
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(900.), px(620.)), cx);
+    let pending = gpui_kit::open_window(
+        gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            window_min_size: Some(gpui::size(px(720.), px(440.))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Vane-Snip".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        cx,
+        move |window, cx| {
+            cx.new(|cx| ResultWindow::new(raster, mode, background, locale, window, cx))
+        },
+    );
+    cx.spawn(async move |cx| {
+        let result = pending.await;
+        registry.borrow_mut().opening = false;
+        match result {
+            Ok((handle, view)) => {
+                registry
+                    .borrow_mut()
+                    .windows
+                    .push((handle, view.downgrade()));
+                if let Some((raster, mode, background, locale)) =
+                    registry.borrow_mut().waiting.take()
+                {
+                    view.update(cx, |view, cx| {
+                        view.replace(raster, mode, background, locale, cx)
+                    });
+                }
+                Ok(())
+            }
+            Err(error) => {
+                registry.borrow_mut().waiting = None;
+                Err(error)
+            }
+        }
+    })
+}
+
+pub struct ResultWindow {
+    manager: OcrManager,
+    background: Rc<Background>,
+    locale: Locale,
+    catalog: Catalog,
+    pinned: bool,
+    mode: RecognitionMode,
+    focus: gpui::FocusHandle,
+    output: Option<RecognitionOutput>,
+    error: Option<String>,
+    pending: bool,
+    merge_lines: bool,
+    copied: bool,
+}
+pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
+    let background = match Background::new() {
+        Ok(runtime) => Rc::new(runtime),
+        Err(error) => return Task::ready(Err(error.into())),
+    };
+    let open = recognize(
+        raster,
+        RecognitionMode::Text,
+        background,
+        Locale::English,
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        open.await?;
+        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        let registry=cx.update(|cx|cx.global::<RecognitionWindows>().0.clone());
+        let (handle,view)={let registry=registry.borrow();let (handle,view)=&registry.windows[0];(*handle,view.upgrade().ok_or_else(||anyhow::anyhow!("Native result closed"))?)};
+        let text=view.read_with(cx,|view,_|view.output.as_ref().map(|o|o.text.clone())).ok_or_else(||anyhow::anyhow!("Native result did not complete"))?;
+        anyhow::ensure!(text.contains("VANE") && text.contains("123"),"Native result text did not match fixture");
+        handle.update(cx,|_,window,cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+            view.update(cx,|view,cx|view.rerun(RecognitionMode::Qr,cx));
+            window.activate_window();
+        })?;
+        let actual=cx.update(|cx|cx.read_from_clipboard_async()).await?.and_then(|item|item.text());
+        anyhow::ensure!(actual.as_deref()==Some(text.as_str()),"Native clipboard text round-trip failed");
+        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+        anyhow::ensure!(view.read_with(cx,|view,_|view.mode==RecognitionMode::Qr && view.output.as_ref().is_some_and(|o|o.mode==RecognitionMode::Qr)),"Native mode rerun failed");
+        handle.update(cx,|_,window,cx| {view.update(cx,|view,_|view.close());window.remove_window();})?;
+        eprintln!("Native independent result rendered, Windows OCR completed, clipboard round-trip and mode rerun passed");
+        Ok(())
+    })
+}
+impl ResultWindow {
+    fn new(
+        raster: Raster,
+        mode: RecognitionMode,
+        background: Rc<Background>,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let weak = cx.entity().downgrade();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(view) = weak.upgrade() {
+                view.update(cx, |view, _| view.close());
+            }
+            true
+        });
+        let mut view = Self {
+            manager: OcrManager::new(),
+            background,
+            locale,
+            catalog: Catalog::bundled(),
+            pinned: false,
+            mode,
+            focus,
+            output: None,
+            error: None,
+            pending: false,
+            merge_lines: false,
+            copied: false,
+        };
+        match view.manager.start(raster, mode) {
+            Ok(request) => view.submit(request, cx),
+            Err(error) => view.error = Some(error.to_string()),
+        }
+        view
+    }
+    fn text(&self, key: &'static str) -> String {
+        self.catalog.text(self.locale, key).into()
+    }
+    fn close(&mut self) {
+        self.manager.close();
+        self.output = None;
+        self.error = None;
+        self.pending = false;
+    }
+    fn replace(
+        &mut self,
+        raster: Raster,
+        mode: RecognitionMode,
+        background: Rc<Background>,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) {
+        self.background = background;
+        self.locale = locale;
+        self.mode = mode;
+        self.merge_lines = false;
+        match self.manager.start(raster, mode) {
+            Ok(request) => self.submit(request, cx),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+    fn rerun(&mut self, mode: RecognitionMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        match self.manager.rerun(mode) {
+            Ok(request) => self.submit(request, cx),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+    fn submit(&mut self, request: RecognitionRequest, cx: &mut Context<Self>) {
+        self.pending = true;
+        self.output = None;
+        self.error = None;
+        self.copied = false;
+        let id = request.id();
+        let receiver = self.background.dispatch(request.run(Arc::new(WindowsOcr)));
+        #[cfg(test)]
+        {
+            // GPUI's deterministic scheduler forbids a real Tokio worker waking its local task.
+            // Core tests exercise async races; UI tests wait at this external executor boundary.
+            if let Ok(result) = receiver.recv_blocking() {
+                self.accept(id, result, cx);
+            }
+        }
+        #[cfg(not(test))]
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = receiver.recv().await {
+                let _ = this.update(cx, |view, cx| {
+                    view.accept(id, result, cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+    fn accept(
+        &mut self,
+        id: u64,
+        result: anyhow::Result<RecognitionOutput>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.manager.is_current(id) {
+            return;
+        }
+        self.pending = false;
+        match result {
+            Ok(output) => self.output = Some(output),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+    fn display_text(&self) -> String {
+        self.output.as_ref().map_or_else(String::new, |o| {
+            postprocess_text(&o.text, self.merge_lines && o.mode == RecognitionMode::Text)
+        })
+    }
+}
+impl Drop for ResultWindow {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+impl Render for ResultWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let copied_view = cx.entity().downgrade();
+        let p = Palette::for_appearance(Appearance::Light);
+        let text_label = self.text("extract_text");
+        let qr_label = self.text("decode_qr");
+        let header_label = if self.mode == RecognitionMode::Text {
+            text_label.clone()
+        } else {
+            qr_label.clone()
+        };
+        let engine = self
+            .output
+            .as_ref()
+            .map(|o| format!("{} · {} ms", o.engine, o.elapsed.as_millis()));
+        let pin = Toggle::new("pin-result")
+            .label(self.text(if self.pinned { "pinned" } else { "pin" }))
+            .checked(self.pinned)
+            .on_click(cx.listener(|view, checked, _, cx| {
+                view.pinned = *checked;
+                cx.notify();
+            }));
+        let mode = DropdownButton::new("result-mode")
+            .button(pill("mode", header_label, false, p, cx))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.menu(text_label.clone(), Box::new(ExtractText))
+                    .menu(qr_label.clone(), Box::new(DecodeQr))
+            });
+        let mut reading = div()
+            .id("recognition-reading")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_8()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x000000));
+        if self.pending {
+            reading = reading.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(Spinner::new())
+                    .child(self.text("recognizing")),
+            );
+        }
+        if let Some(error) = &self.error {
+            let message = if error.contains(crate::windows_ocr::MISSING_LANGUAGES) {
+                self.text("ocr_missing_languages")
+            } else {
+                format!("{}: {error}", self.text("recognition_failed"))
+            };
+            reading = reading.child(
+                div()
+                    .rounded(px(16.))
+                    .p_4()
+                    .bg(rgb(0xffede0))
+                    .text_color(rgb(0xb43414))
+                    .child(message),
+            );
+        }
+        if let Some(output) = &self.output {
+            if output.text.is_empty() {
+                reading = reading.child(self.text(if output.mode == RecognitionMode::Qr {
+                    "no_qr"
+                } else {
+                    "no_text"
+                }));
+            }
+            if output.mode == RecognitionMode::Text {
+                let mut escaped = String::new();
+                for ch in self.display_text().chars() {
+                    if ch == '\n' {
+                        escaped.push_str("  \n");
+                        continue;
+                    }
+                    if "\\`*_{}[]<>()#+-.!|".contains(ch) {
+                        escaped.push('\\');
+                    }
+                    escaped.push(ch);
+                }
+                reading = reading.child(
+                    TextView::markdown("recognized-text", escaped)
+                        .selectable(true)
+                        .on_link_click(|_, _, _, _| {}),
+                );
+            } else {
+                for (index, qr) in output.qr.iter().enumerate() {
+                    let text = qr.text.clone();
+                    let link = safe_web_url(&text);
+                    let mut row = div()
+                        .mb_4()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(rgb(0xe4e4e4))
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(text.clone());
+                    let mut actions = div().flex().items_center().gap_2().child(
+                        Clipboard::new(("qr-copy", index))
+                            .label(self.text("copy"))
+                            .value(text),
+                    );
+                    if let Some(link) = link {
+                        actions = actions.child(
+                            pill("open-link", self.text("open_web"), false, p, cx).on_click(
+                                move |_, _, cx| {
+                                    if let Some(url) = safe_web_url(&link) {
+                                        cx.open_url(&url);
+                                    }
+                                },
+                            ),
+                        );
+                    }
+                    row = row.child(actions);
+                    reading = reading.child(row);
+                }
+            }
+        }
+        let copy_text = self.display_text();
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x000000))
+            .on_action(cx.listener(|v, _: &ExtractText, _, cx| v.rerun(RecognitionMode::Text, cx)))
+            .on_action(cx.listener(|v, _: &DecodeQr, _, cx| v.rerun(RecognitionMode::Qr, cx)))
+            .child(
+                div()
+                    .h(px(56.))
+                    .px_6()
+                    .border_b_1()
+                    .border_color(rgb(0xe4e4e4))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .bg(rgb(0xe7eee2))
+                            .text_color(rgb(0x1a7a3a))
+                            .text_sm()
+                            .child(self.text("offline")),
+                    )
+                    .when_some(engine, |v, label| {
+                        v.child(div().text_xs().text_color(rgb(0x666666)).child(label))
+                    })
+                    .child(div().flex_1())
+                    .child(mode)
+                    .child(pin),
+            )
+            .child(reading)
+            .child(
+                div()
+                    .h(px(56.))
+                    .px_6()
+                    .border_t_1()
+                    .border_color(rgb(0xe4e4e4))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_sm().text_color(rgb(0x666666)).child(self.text(
+                        if self.copied {
+                            "copied"
+                        } else {
+                            "result_private"
+                        },
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .when(self.mode == RecognitionMode::Text, |v| {
+                                v.child(
+                                    Toggle::new("merge-lines")
+                                        .label(self.text("merge_lines"))
+                                        .checked(self.merge_lines)
+                                        .on_click(cx.listener(|v, b, _, cx| {
+                                            v.merge_lines = *b;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(!copy_text.is_empty(), |v| {
+                                v.child(
+                                    Clipboard::new("copy-result")
+                                        .label(self.text("copy_result"))
+                                        .value(copy_text)
+                                        .on_copied(move |_, _, cx| {
+                                            if let Some(view) = copied_view.upgrade() {
+                                                view.update(cx, |v, cx| {
+                                                    v.copied = true;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                            }),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt;
+    use std::future::Future;
+    fn raster(value: u8) -> Raster {
+        Raster {
+            width: 80,
+            height: 40,
+            rgba: vec![value; 80 * 40 * 4],
+        }
+    }
+    fn finish<T: 'static>(task: Task<T>, cx: &gpui::TestAppContext) -> T {
+        cx.run_until_parked();
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => panic!("window task remains pending"),
+        }
+    }
+    fn window(
+        cx: &gpui::TestAppContext,
+        index: usize,
+    ) -> (AnyWindowHandle, gpui::Entity<ResultWindow>) {
+        cx.read_global::<RecognitionWindows, _>(|registry, _| {
+            let registry = registry.0.borrow();
+            let (handle, view) = &registry.windows[index];
+            (*handle, view.upgrade().unwrap())
+        })
+    }
+    #[gpui::test]
+    fn reusable_and_pinned_result_windows_release_their_own_images(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let background = Rc::new(Background::new().unwrap());
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(255),
+                    RecognitionMode::Qr,
+                    background.clone(),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        let (first, view) = window(cx, 0);
+        let weak = cx.read(|cx| view.read(cx).manager.image_weak().unwrap());
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(100),
+                    RecognitionMode::Qr,
+                    background.clone(),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(cx.windows().len(), 1);
+        assert!(weak.upgrade().is_none());
+        cx.update(|cx| {
+            first.update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("pin-result", cx);
+            })
+        })
+        .unwrap();
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(255),
+                    RecognitionMode::Qr,
+                    background.clone(),
+                    Locale::Chinese,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(cx.windows().len(), 2);
+        let (_, second_view) = window(cx, 1);
+        let first_cache = cx.read(|cx| view.read(cx).manager.image_weak().unwrap());
+        let second_cache = cx.read(|cx| second_view.read(cx).manager.image_weak().unwrap());
+        let mut visual = gpui::VisualTestContext::from_window(first, cx);
+        assert!(visual.simulate_close());
+        drop(visual);
+        cx.update(|cx| first.update(cx, |_, w, _| w.remove_window()))
+            .unwrap();
+        drop(view);
+        cx.run_until_parked();
+        assert!(first_cache.upgrade().is_none());
+        assert!(second_cache.upgrade().is_some());
+    }
+    #[gpui::test]
+    fn mode_change_cancels_running_request_and_keeps_image(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(255),
+                    RecognitionMode::Qr,
+                    Rc::new(Background::new().unwrap()),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        let (handle, view) = window(cx, 0);
+        let cache = cx.read(|cx| view.read(cx).manager.image_weak().unwrap());
+        let mut visual = gpui::VisualTestContext::from_window(handle, cx);
+        visual.dispatch_action(ExtractText);
+        drop(visual);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).mode), RecognitionMode::Text);
+        assert!(std::sync::Weak::ptr_eq(
+            &cache,
+            &cx.read(|cx| view.read(cx).manager.image_weak().unwrap())
+        ));
+    }
+}

@@ -10,11 +10,48 @@ mod native;
 mod output;
 mod overlay;
 mod preview;
+mod recognition;
+mod recognition_input;
 mod shell;
+mod windows_ocr;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};
 use vane_core::config::{SettingsDatabase, resolve_data_directory};
 fn main() -> anyhow::Result<()> {
+    let arguments = std::env::args().collect::<Vec<_>>();
+    if let Some(index) = arguments
+        .iter()
+        .position(|arg| arg == "--recognition-smoke")
+    {
+        let path = arguments
+            .get(index + 1)
+            .ok_or_else(|| anyhow::anyhow!("Native recognition smoke requires a fixture path"))?;
+        return windows_ocr::smoke(std::path::Path::new(path));
+    }
+    if let Some(index) = arguments
+        .iter()
+        .position(|arg| arg == "--recognition-window-smoke")
+    {
+        let path = arguments
+            .get(index + 1)
+            .ok_or_else(|| anyhow::anyhow!("Native result smoke requires a fixture path"))?;
+        let raster = recognition_input::read(std::path::Path::new(path))?;
+        gpui_kit::application()
+            .with_assets(gpui_kit::assets::Assets)
+            .run(move |cx| {
+                gpui_kit::init(cx);
+                let result = recognition::native_smoke(raster, cx);
+                cx.spawn(async move |cx| match result.await {
+                    Ok(()) => cx.update(|cx| cx.quit()),
+                    Err(error) => {
+                        eprintln!("Native recognition result failed: {error:#}");
+                        std::process::exit(1);
+                    }
+                })
+                .detach();
+            });
+        return Ok(());
+    }
     let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
     let editor_smoke_test = std::env::args().any(|arg| arg == "--editor-smoke-test");
     let Some(_instance) = native::SingleInstance::acquire()? else {
@@ -39,6 +76,21 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_global(editor::RecognitionHook(
+                |raster, qr, background, locale, cx| {
+                    recognition::recognize(
+                        raster,
+                        if qr {
+                            vane_core::recognition::RecognitionMode::Qr
+                        } else {
+                            vane_core::recognition::RecognitionMode::Text
+                        },
+                        background,
+                        locale,
+                        cx,
+                    )
+                },
+            ));
             if editor_smoke_test {
                 cx.set_quit_mode(gpui::QuitMode::Explicit);
                 let task = editor::smoke(background.clone(), locale, cx);

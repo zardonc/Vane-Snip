@@ -21,5 +21,11 @@
   "editor_rectangle": "▭ Rectangle · R", "editor_arrow": "↗ Arrow · A", "editor_pen": "∿ Pen · P",
   "editor_highlighter": "━ Highlight · H", "editor_text": "T Text · T", "editor_redact": "▧ Redact · M",
   "editor_width": "Width", "editor_mosaic": "Mosaic", "editor_blur": "Blur", "editor_block": "Block",
-  "editor_radius": "Radius", "editor_delete": "Delete", "editor_clear": "Clear"
+  "editor_radius": "Radius", "editor_delete": "Delete", "editor_clear": "Clear",
+  "extract_text": "Extract text", "decode_qr": "Decode QR codes", "pin": "Pin", "pinned": "Pinned",
+  "recognizing": "Recognizing locally…", "recognition_failed": "Recognition failed", "no_qr": "No QR codes found. Try a sharper image.",
+  "no_text": "No text found. Try a clearer image or switch to QR codes.", "open_web": "Open in browser", "copy_result": "Copy result",
+  "merge_lines": "Join wrapped lines", "result_private": "Local processing · image released when this window closes",
+  "open_image": "Open local image", "paste_image": "Recognize clipboard image", "clipboard_no_image": "The clipboard contains no supported image. Copy an image or open a local file.",
+  "ocr_missing_languages": "No Windows OCR language is installed. Open Windows Settings → Time & language → Language & region → Language options, install Basic typing / OCR for your language, then retry. No model is downloaded by Vane-Snip."
 }

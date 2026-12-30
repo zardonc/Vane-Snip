@@ -18,5 +18,11 @@
   "editor_rectangle": "▭ 矩形 · R", "editor_arrow": "↗ 箭头 · A", "editor_pen": "∿ 画笔 · P",
   "editor_highlighter": "━ 荧光笔 · H", "editor_text": "T 文字 · T", "editor_redact": "▧ 脱敏 · M",
   "editor_width": "线宽", "editor_mosaic": "马赛克", "editor_blur": "模糊", "editor_block": "块大小",
-  "editor_radius": "半径", "editor_delete": "删除", "editor_clear": "清空"
+  "editor_radius": "半径", "editor_delete": "删除", "editor_clear": "清空",
+  "extract_text": "提取普通文字", "decode_qr": "识别二维码", "pin": "钉住", "pinned": "已钉住",
+  "recognizing": "正在本地识别…", "recognition_failed": "识别失败", "no_qr": "未找到二维码，请尝试更清晰的图片。",
+  "no_text": "未找到文字，请尝试更清晰的图片或切换二维码模式。", "open_web": "浏览器打开", "copy_result": "复制结果",
+  "merge_lines": "合并孤立断行", "result_private": "本地处理 · 关闭窗口即释放图片",
+  "open_image": "打开本地图片", "paste_image": "粘贴剪贴板图片识别", "clipboard_no_image": "剪贴板中没有支持的图片，请复制图片或打开本地文件。",
+  "ocr_missing_languages": "未安装 Windows OCR 识别语言。请打开 Windows 设置 → 时间和语言 → 语言和区域 → 语言选项，安装所需语言的基本输入／OCR 组件后重试。Vane-Snip 不会下载模型。"
 }

@@ -17,7 +17,7 @@ use vane_core::{
     theme::{Appearance, Palette},
 };
 
-gpui::actions!(capture_menu, [RecognizePlaceholder]);
+gpui::actions!(capture_menu, [ExtractText, DecodeQr]);
 pub struct CaptureWindows {
     pub session: CaptureSession,
     pub windows: Vec<AnyWindowHandle>,
@@ -243,8 +243,7 @@ impl Overlay {
         match outcome {
             Ok(Outcome::Cancelled) => self.close(window, cx),
             Ok(Outcome::RecognitionPlaceholder) => {
-                self.state.borrow_mut().message = Some(self.text("future_recognition"));
-                cx.refresh_windows();
+                self.recognize(vane_core::recognition::RecognitionMode::Text, window, cx);
             }
             Ok(Outcome::AnnotationPlaceholder) => {
                 let raster = self.state.borrow().session.crop();
@@ -278,6 +277,31 @@ impl Overlay {
                 }
             }
             Ok(Outcome::Save) => self.save(window, cx),
+            Err(error) => {
+                self.state.borrow_mut().message = Some(error.to_string());
+                cx.refresh_windows();
+            }
+        }
+    }
+    fn recognize(
+        &mut self,
+        mode: vane_core::recognition::RecognitionMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raster = self.state.borrow().session.crop();
+        match raster {
+            Ok(raster) => {
+                let task = crate::recognition::recognize(
+                    raster,
+                    mode,
+                    self.background.clone(),
+                    self.locale,
+                    cx,
+                );
+                self.close(window, cx);
+                task.detach_and_log_err(cx);
+            }
             Err(error) => {
                 self.state.borrow_mut().message = Some(error.to_string());
                 cx.refresh_windows();
@@ -392,8 +416,11 @@ impl Render for Overlay {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|v, _: &RecognizePlaceholder, w, cx| {
-                v.perform(CaptureAction::Recognize, w, cx)
+            .on_action(
+                cx.listener(|v, _: &ExtractText, w, cx| v.perform(CaptureAction::Recognize, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &DecodeQr, w, cx| {
+                v.recognize(vane_core::recognition::RecognitionMode::Qr, w, cx)
             }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -513,6 +540,7 @@ impl Render for Overlay {
             if selected && owner == self.monitor {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
+                let qr_label = self.text("decode_qr");
                 let menu = div()
                     .absolute()
                     .left(px((menu_rect.x - self.monitor.x) as f32 / scale))
@@ -540,10 +568,8 @@ impl Render for Overlay {
                                 .dropdown_menu_with_anchor(
                                     Anchor::BottomLeft,
                                     move |menu, _, _| {
-                                        menu.menu(
-                                            recognition.clone(),
-                                            Box::new(RecognizePlaceholder),
-                                        )
+                                        menu.menu(recognition.clone(), Box::new(ExtractText))
+                                            .menu(qr_label.clone(), Box::new(DecodeQr))
                                     },
                                 ),
                         ),
@@ -760,7 +786,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn recognition_action_keeps_the_snapshot_and_escape_releases_it(cx: &mut gpui::TestAppContext) {
+    fn recognition_action_releases_the_frozen_capture(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);
         let (state, monitor, image, background) = fixture();
         let state_for_window = state.clone();
@@ -775,17 +801,7 @@ mod tests {
                 cx,
             )
         });
-        cx.dispatch_action(RecognizePlaceholder);
-        assert!(
-            state
-                .borrow()
-                .message
-                .as_ref()
-                .unwrap()
-                .contains("Recognition")
-        );
-        assert!(state.borrow().session.has_snapshot());
-        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(ExtractText);
         assert!(!state.borrow().session.has_snapshot());
     }
 
@@ -812,17 +828,8 @@ mod tests {
         cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
         cx.simulate_click(position, gpui::Modifiers::default());
         assert!(
-            state
-                .borrow()
-                .message
-                .as_ref()
-                .is_some_and(|message| message.contains("Recognition")),
-            "click at {position:?} in {bounds:?}; selection={:?}",
-            state.borrow().session.selection()
-        );
-        assert_eq!(
-            state.borrow().session.selection(),
-            Some(PhysicalRect::new(20, 20, 100, 80).unwrap())
+            !state.borrow().session.has_snapshot(),
+            "click at {position:?} in {bounds:?} hands off the image and releases capture"
         );
     }
 }

@@ -58,6 +58,7 @@ pub struct Shell {
     pub(crate) focus: gpui::FocusHandle,
     _events: Task<()>,
     capture_pending: bool,
+    input_request: u64,
     active: Option<SharedCapture>,
     pub(crate) error: Option<String>,
     pub(crate) directory_error: Option<anyhow::Error>,
@@ -149,6 +150,7 @@ impl Shell {
             focus,
             _events: event_task,
             capture_pending: false,
+            input_request: 0,
             active: None,
             _appearance: appearance,
             _startup: startup,
@@ -303,6 +305,7 @@ impl Shell {
             .map_or(0, |state| state.borrow().windows.len())
     }
     fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = self.begin_input();
         let path = native::hwnd(window)
             .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()));
         match path {
@@ -310,7 +313,7 @@ impl Shell {
                 let image = self
                     .background
                     .dispatch(async move { crate::recognition_input::read(&path) });
-                self.recognize_input(image, cx);
+                self.recognize_input(request, image, cx);
             }
             Ok(None) => {}
             Err(error) => {
@@ -320,6 +323,7 @@ impl Shell {
         }
     }
     fn paste_image(&mut self, cx: &mut Context<Self>) {
+        let request = self.begin_input();
         let background = self.background.clone();
         let clipboard = cx.read_from_clipboard_async();
         cx.spawn(async move |this, cx| {
@@ -330,10 +334,13 @@ impl Shell {
                 })
             });
             let _ = this.update(cx, |view, cx| {
+                if view.input_request != request {
+                    return;
+                }
                 if let Some(bytes) = bytes {
                     let image = background
                         .dispatch(async move { crate::recognition_input::decode(&bytes) });
-                    view.recognize_input(image, cx);
+                    view.recognize_input(request, image, cx);
                 } else {
                     view.error = Some(view.text("clipboard_no_image"));
                     cx.notify();
@@ -344,40 +351,64 @@ impl Shell {
     }
     fn recognize_input(
         &mut self,
+        request: u64,
         image: async_channel::Receiver<anyhow::Result<vane_core::ports::Raster>>,
         cx: &mut Context<Self>,
     ) {
-        let background = self.background.clone();
-        let locale = self.locale();
         cx.spawn(async move |this, cx| {
-            let result = match image.recv().await {
-                Ok(Ok(image)) => {
-                    cx.update(|cx| {
-                        crate::recognition::recognize(
-                            image,
-                            vane_core::recognition::RecognitionMode::Text,
-                            background,
-                            locale,
-                            cx,
-                        )
-                    })
-                    .await
-                }
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(anyhow::anyhow!(error.to_string())),
-            };
-            if let Err(error) = result {
+            let result = image.recv().await.unwrap_or_else(|error| Err(error.into()));
+            let pending = this
+                .update(cx, |view, cx| view.accept_input(request, result, cx))
+                .ok()
+                .flatten();
+            if let Some(pending) = pending
+                && let Err(error) = pending.await
+            {
                 let _ = this.update(cx, |view, cx| {
-                    view.error = Some(error.to_string());
-                    cx.notify();
+                    if view.input_request == request {
+                        view.error = Some(error.to_string());
+                        cx.notify();
+                    }
                 });
             }
         })
         .detach();
     }
+    fn begin_input(&mut self) -> u64 {
+        self.input_request = self
+            .input_request
+            .checked_add(1)
+            .expect("Input request overflow");
+        self.error = None;
+        self.input_request
+    }
+    fn accept_input(
+        &mut self,
+        request: u64,
+        result: anyhow::Result<vane_core::ports::Raster>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<anyhow::Result<()>>> {
+        if self.input_request != request {
+            return None;
+        }
+        match result {
+            Ok(image) => Some(crate::recognition::recognize(
+                image,
+                vane_core::recognition::RecognitionMode::Text,
+                self.background.clone(),
+                self.locale(),
+                cx,
+            )),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
 }
 
-fn configure_primary_buttons(theme: &mut Theme, palette: Palette) {
+pub(crate) fn configure_primary_buttons(theme: &mut Theme, palette: Palette) {
     theme.colors.button_primary = rgb(palette.action).into();
     theme.colors.button_primary_foreground = rgb(palette.action_ink).into();
     theme.colors.button_primary_hover = rgb(0x28c554).into();
@@ -450,6 +481,62 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, point};
     use vane_core::theme::ColorContrast;
+    #[gpui::test]
+    fn older_decode_success_and_error_cannot_replace_new_input(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = tempfile::tempdir().unwrap();
+        let database = vane_core::config::SettingsDatabase::open(root.path()).unwrap();
+        let preferences = database.load().unwrap();
+        let settings = SettingsService::new(database).unwrap();
+        let (tray, events) = DesktopTray::new(Locale::English).unwrap();
+        let services = ShellServices {
+            background: Rc::new(Background::new().unwrap()),
+            settings,
+            preferences,
+            tray,
+            events,
+        };
+        let (view, cx) = cx.add_window_view(move |window, cx| Shell::new(services, window, cx));
+        let (slow_sender, slow_receiver) = async_channel::bounded(1);
+        let (fast_sender, fast_receiver) = async_channel::bounded(1);
+        view.update(cx, |v, cx| {
+            let old = v.begin_input();
+            v.recognize_input(old, slow_receiver, cx);
+            let new = v.begin_input();
+            v.recognize_input(new, fast_receiver, cx);
+        });
+        let raster = |value| vane_core::ports::Raster {
+            width: 2,
+            height: 2,
+            rgba: vec![value; 16],
+        };
+        fast_sender.try_send(Ok(raster(200))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().1.rgba[0]),
+            200
+        );
+        slow_sender.try_send(Ok(raster(10))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().1.rgba[0]),
+            200
+        );
+        view.update(cx, |v, cx| {
+            let old = v.input_request - 1;
+            assert!(
+                v.accept_input(old, Err(anyhow::anyhow!("old decode failed")), cx)
+                    .is_none()
+            );
+            assert!(v.error.is_none());
+            let current = v.begin_input();
+            assert!(
+                v.accept_input(current, Err(anyhow::anyhow!("current decode failed")), cx)
+                    .is_none()
+            );
+            assert_eq!(v.error.as_deref(), Some("current decode failed"));
+        });
+    }
 
     struct PrimaryCapsuleHarness {
         appearance: Appearance,

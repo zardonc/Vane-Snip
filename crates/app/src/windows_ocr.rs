@@ -12,7 +12,14 @@ use windows::{
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
 };
 
-pub const MISSING_LANGUAGES: &str = "ocr_missing_languages";
+#[derive(Debug)]
+pub struct MissingOcrLanguages;
+impl std::fmt::Display for MissingOcrLanguages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No Windows OCR languages are installed")
+    }
+}
+impl std::error::Error for MissingOcrLanguages {}
 pub struct WindowsOcr;
 struct Apartment;
 impl Apartment {
@@ -68,7 +75,9 @@ pub fn installed_languages() -> anyhow::Result<Vec<String>> {
 pub fn smoke(path: &std::path::Path) -> anyhow::Result<()> {
     let languages = installed_languages()?;
     eprintln!("Installed Windows OCR languages: {}", languages.join(", "));
-    ensure!(!languages.is_empty(), MISSING_LANGUAGES);
+    if languages.is_empty() {
+        return Err(MissingOcrLanguages.into());
+    }
     let source = crate::recognition_input::read(path)?;
     let mut manager = vane_core::recognition::OcrManager::new();
     let request = manager.start(source, vane_core::recognition::RecognitionMode::Text)?;
@@ -99,7 +108,9 @@ fn recognize_native(
         eprintln!("OCR apartment ready");
     }
     let languages = OcrEngine::AvailableRecognizerLanguages()?;
-    ensure!(languages.Size()? > 0, MISSING_LANGUAGES);
+    if languages.Size()? == 0 {
+        return Err(MissingOcrLanguages.into());
+    }
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .or_else(|_| OcrEngine::TryCreateFromLanguage(&languages.GetAt(0)?))?;
     if trace {
@@ -169,4 +180,20 @@ fn recognize_native(
         text,
         language: engine.RecognizerLanguage()?.LanguageTag()?.to_string(),
     })
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    #[test]
+    fn missing_languages_retains_type_through_context() {
+        let error = anyhow::Error::new(MissingOcrLanguages)
+            .context("Decode request")
+            .context("Recognition worker");
+        assert!(error.is::<MissingOcrLanguages>());
+        assert_eq!(error.to_string(), "Recognition worker");
+        assert!(
+            !anyhow::anyhow!("No Windows OCR languages are installed").is::<MissingOcrLanguages>()
+        );
+    }
 }

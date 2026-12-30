@@ -77,10 +77,10 @@ pub fn launch(
         cx.set_global(Editors::default());
     }
     gpui_kit::component::Theme::update(cx, |theme| {
-        theme.colors.button_primary = rgb(0x29cc57).into();
-        theme.colors.button_primary_foreground = rgb(0x002107).into();
-        theme.colors.button_primary_hover = rgb(0x28c554).into();
-        theme.colors.button_primary_active = rgb(0x27c252).into();
+        crate::shell::configure_primary_buttons(
+            theme,
+            Palette::for_appearance(vane_core::theme::Appearance::Light),
+        );
     });
     let stale: Vec<_> = cx
         .global::<Editors>()
@@ -1690,6 +1690,43 @@ mod tests {
         })
     }
     #[gpui::test]
+    fn rectangle_then_redact_interior_drag_preserves_rectangle_and_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        let rectangle = view.update(cx, |v, cx| {
+            let id = v.document.scene.insert(
+                Tool::Rectangle,
+                vec![Point { x: 10., y: 10. }, Point { x: 190., y: 150. }],
+                Style::default(),
+                String::new(),
+            );
+            cx.notify();
+            id
+        });
+        let original = view.read_with(cx, |v, _| v.document.scene.node(rectangle).unwrap().clone());
+        cx.update(|window, cx| view.update(cx, |v, cx| v.choose_tool(Tool::Redact, window, cx)));
+        let (start, end) = view.read_with(cx, |v, _| {
+            (
+                v.stage.origin + point(px(60. * v.zoom), px(60. * v.zoom)),
+                v.stage.origin + point(px(120. * v.zoom), px(100. * v.zoom)),
+            )
+        });
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        view.update(cx, |v, _| {
+            assert_eq!(v.tool, Tool::Redact);
+            assert_eq!(v.document.scene.node(rectangle), Some(&original));
+            assert_eq!(v.document.scene.nodes.len(), 2);
+            assert_eq!(v.document.scene.nodes[1].tool, Tool::Redact);
+            v.document.undo();
+            assert_eq!(v.document.scene.nodes.len(), 1);
+            assert_eq!(v.document.scene.node(rectangle), Some(&original));
+        });
+    }
+    #[gpui::test]
     fn editor_styles_are_disclosed_on_request(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor_window(cx);
         assert!(
@@ -1777,7 +1814,7 @@ mod tests {
             assert_eq!(v.document.scene.nodes[0].style.width, 5.)
         });
         cx.update(|w, cx| w.click("editor-styles", cx));
-        cx.simulate_click(start + point(px(60.), px(40.)), Modifiers::default());
+        cx.simulate_click(start + point(px(60.), px(0.)), Modifiers::default());
         cx.update(|w, cx| w.click("editor-more", cx));
         cx.simulate_keystrokes("home enter");
         view.read_with(cx, |v, _| assert!(v.document.scene.nodes.is_empty()));

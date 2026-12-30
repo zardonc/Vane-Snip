@@ -22,7 +22,8 @@ room outside it, the menu uses an inset edge position; exported pixels still
 come exclusively from the frozen snapshot.
 
 Enter, double-clicking a selection and Copy publish both an alpha-aware DIBV5
-and a 24-bit legacy DIB. Save offers PNG / JPEG / WebP. PNG and WebP preserve
+and a 24-bit legacy DIB. The default recognition shortcut is Ctrl+R; custom
+persisted shortcut bindings remain unchanged. Save offers PNG / JPEG / WebP. PNG and WebP preserve
 RGBA; JPEG composites transparent pixels against white. Saving first writes
 a temporary encoded file beside the selected destination, then replaces it
 atomically. Escape, right-click and × cancel; successful copy/save also close

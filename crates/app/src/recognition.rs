@@ -132,7 +132,7 @@ pub struct ResultWindow {
     mode: RecognitionMode,
     focus: gpui::FocusHandle,
     output: Option<RecognitionOutput>,
-    error: Option<String>,
+    error: Option<anyhow::Error>,
     pending: bool,
     merge_lines: bool,
     copied: bool,
@@ -223,7 +223,7 @@ impl ResultWindow {
         };
         match view.manager.start(raster, mode) {
             Ok(request) => view.submit(request, cx),
-            Err(error) => view.error = Some(error.to_string()),
+            Err(error) => view.error = Some(error),
         }
         view
     }
@@ -251,7 +251,7 @@ impl ResultWindow {
         match self.manager.start(raster, mode) {
             Ok(request) => self.submit(request, cx),
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(error);
                 cx.notify();
             }
         }
@@ -261,7 +261,7 @@ impl ResultWindow {
         match self.manager.rerun(mode) {
             Ok(request) => self.submit(request, cx),
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(error);
                 cx.notify();
             }
         }
@@ -304,7 +304,7 @@ impl ResultWindow {
         self.pending = false;
         match result {
             Ok(output) => self.output = Some(output),
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
@@ -312,6 +312,13 @@ impl ResultWindow {
         self.output.as_ref().map_or_else(String::new, |o| {
             postprocess_text(&o.text, self.merge_lines && o.mode == RecognitionMode::Text)
         })
+    }
+    fn error_message(&self, error: &anyhow::Error) -> String {
+        if error.is::<crate::windows_ocr::MissingOcrLanguages>() {
+            self.text("ocr_missing_languages")
+        } else {
+            format!("{}: {error}", self.text("recognition_failed"))
+        }
     }
 }
 impl Drop for ResultWindow {
@@ -366,11 +373,7 @@ impl Render for ResultWindow {
             );
         }
         if let Some(error) = &self.error {
-            let message = if error.contains(crate::windows_ocr::MISSING_LANGUAGES) {
-                self.text("ocr_missing_languages")
-            } else {
-                format!("{}: {error}", self.text("recognition_failed"))
-            };
+            let message = self.error_message(error);
             reading = reading.child(
                 div()
                     .rounded(px(16.))
@@ -703,5 +706,35 @@ mod tests {
             &cache,
             &cx.read(|cx| view.read(cx).manager.image_weak().unwrap())
         ));
+    }
+    #[gpui::test]
+    fn missing_language_context_keeps_localized_help(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(255),
+                    RecognitionMode::Qr,
+                    Rc::new(Background::new().unwrap()),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        let (_, view) = window(cx, 0);
+        view.update(cx, |v, _| {
+            let error = anyhow::Error::new(crate::windows_ocr::MissingOcrLanguages)
+                .context("Request wrapper");
+            for locale in [Locale::English, Locale::Chinese] {
+                v.locale = locale;
+                assert_eq!(v.error_message(&error), v.text("ocr_missing_languages"));
+                assert_ne!(
+                    v.error_message(&anyhow::anyhow!("ocr_missing_languages")),
+                    v.text("ocr_missing_languages")
+                );
+            }
+        });
     }
 }

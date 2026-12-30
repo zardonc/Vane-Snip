@@ -326,7 +326,11 @@ pub fn render_with_actions(
                     div()
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(if error.is_some() { 0xb43414 } else { p.border }))
+                        .border_color(rgb(if error.is_some() {
+                            p.peach_ink
+                        } else {
+                            p.border
+                        }))
                         .child(pill("record-key", record_label, false, p, cx).on_click(
                             move |_, window, cx| {
                                 let _ =
@@ -367,12 +371,10 @@ pub fn render_with_actions(
                         .child(controls),
                 )
                 .when_some(error, |row, error| {
-                    row.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xb43414))
-                            .child(format!("{}: {error}", text("key_conflict"))),
-                    )
+                    row.child(shortcut_conflict(
+                        format!("{}: {error}", text("key_conflict")),
+                        p,
+                    ))
                 })
         })
     };
@@ -505,10 +507,67 @@ pub fn render_with_actions(
         .into_any_element()
 }
 
+fn shortcut_conflict(message: String, palette: Palette) -> gpui::Div {
+    div()
+        .text_sm()
+        .text_color(rgb(palette.peach_ink))
+        .child(message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    #[gpui::test]
+    fn shortcut_conflict_text_is_aa_readable_in_light_and_dark(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        use vane_core::theme::{Appearance, ColorContrast};
+        struct ConflictHarness(Rc<Cell<Option<gpui::Hsla>>>);
+        impl gpui::Render for ConflictHarness {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let p = crate::appearance::palette(window, cx);
+                let observed = self.0.clone();
+                div().bg(rgb(p.canvas)).child(
+                    shortcut_conflict("Shortcut conflict".into(), p).child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| observed.set(Some(window.text_style().color)),
+                        )
+                        .size(px(1.)),
+                    ),
+                )
+            }
+        }
+        cx.update(gpui_kit::init);
+        let observed = Rc::new(Cell::new(None));
+        let capture = observed.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| ConflictHarness(capture));
+        for (preference, appearance) in [
+            (ThemePreference::Light, Appearance::Light),
+            (ThemePreference::Dark, Appearance::Dark),
+        ] {
+            cx.update(|window, cx| {
+                cx.set_global(crate::appearance::LiveTheme(preference));
+                window.draw(cx).clear(cx);
+            });
+            let color = observed
+                .get()
+                .expect("Conflict detail was painted")
+                .to_rgb();
+            let actual = ((color.r * 255.).round() as u32) << 16
+                | ((color.g * 255.).round() as u32) << 8
+                | (color.b * 255.).round() as u32;
+            assert_eq!(color.a, 1.);
+            assert!(
+                actual.contrast(Palette::for_appearance(appearance).canvas) >= 4.5,
+                "{appearance:?}: #{actual:06x}"
+            );
+        }
+    }
     #[gpui::test]
     fn save_directory_input_localizes_validation_and_preserves_settings(
         cx: &mut gpui::TestAppContext,

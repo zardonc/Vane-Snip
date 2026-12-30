@@ -63,6 +63,37 @@ impl CaptureWindows {
             completed: false,
         })
     }
+    fn select_owner(&mut self, point: PhysicalPoint) {
+        let Some(selection) = self.session.selection() else {
+            return;
+        };
+        // Move each axis toward the selection interior, not a fixed direction.
+        let interior = PhysicalPoint {
+            x: point.x.clamp(selection.x, selection.right() - 1),
+            y: point.y.clamp(selection.y, selection.bottom() - 1),
+        };
+        if let Some(frame) = self
+            .session
+            .frames()
+            .iter()
+            .find(|frame| frame.bounds.contains(interior))
+        {
+            self.owner = frame.bounds;
+        } else if let Some((frame, _)) = self
+            .session
+            .frames()
+            .iter()
+            .filter_map(|frame| {
+                frame
+                    .bounds
+                    .intersect(selection)
+                    .map(|area| (frame, u64::from(area.width) * u64::from(area.height)))
+            })
+            .max_by_key(|(_, area)| *area)
+        {
+            self.owner = frame.bounds;
+        }
+    }
     fn complete(&mut self) -> Vec<AnyWindowHandle> {
         self.session.complete();
         if !self.completed {
@@ -362,18 +393,7 @@ impl Overlay {
             let mut state = self.state.borrow_mut();
             state.session.drag_to(point);
             let _ = state.session.finish_drag();
-            let endpoint = PhysicalPoint {
-                x: point.x.saturating_sub(1),
-                y: point.y.saturating_sub(1),
-            };
-            if let Some(frame) = state
-                .session
-                .frames()
-                .iter()
-                .find(|frame| frame.bounds.contains(endpoint))
-            {
-                state.owner = frame.bounds;
-            }
+            state.select_owner(point);
         }
         cx.refresh_windows();
     }
@@ -941,6 +961,41 @@ mod tests {
     };
     use std::cell::Cell;
     use vane_core::theme::ColorContrast;
+    #[test]
+    fn menu_owner_tracks_secondary_outer_edges_and_monitor_seams() {
+        let primary = PhysicalRect::new(0, 0, 100, 100).unwrap();
+        let secondary = PhysicalRect::new(-100, 0, 100, 100).unwrap();
+        for (start, end, expected) in [
+            ((-80, 40), (-60, 0), secondary),
+            ((-60, 0), (-80, 40), secondary),
+            ((-60, 40), (-100, 20), secondary),
+            ((-100, 20), (-60, 40), secondary),
+            ((-30, 20), (0, 40), secondary),
+            ((0, 20), (30, 40), primary),
+            ((-30, 20), (30, 40), primary),
+            ((30, 40), (-30, 20), secondary),
+        ] {
+            let mut state = CaptureWindows::new(
+                vec![primary, secondary]
+                    .into_iter()
+                    .map(|bounds| Frame::new(bounds, vec![255; 100 * 100 * 4].into()).unwrap())
+                    .collect(),
+            )
+            .unwrap();
+            let point = |(x, y)| PhysicalPoint { x, y };
+            state.session.begin(point(start));
+            state.session.drag_to(point(end));
+            state.session.finish_drag().unwrap();
+            state.select_owner(point(end));
+            assert_eq!(state.owner, expected, "{start:?}->{end:?}");
+            assert!(
+                state
+                    .owner
+                    .intersect(state.session.selection().unwrap())
+                    .is_some()
+            );
+        }
+    }
 
     struct MagnifierHarness {
         text_color: Rc<Cell<Option<gpui::Hsla>>>,

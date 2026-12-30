@@ -136,9 +136,9 @@ impl ShortcutAction {
             Self::Fullscreen => ("F", true, true),
             Self::Window => ("W", true, true),
             Self::Settings => return None,
-            Self::Copy => ("C", true, false),
+            Self::Copy => ("Enter", false, false),
             Self::Save => ("S", true, false),
-            Self::Recognize => ("Enter", false, false),
+            Self::Recognize => ("R", true, false),
             Self::Edit => ("E", false, false),
             Self::Cancel => ("Escape", false, false),
         };

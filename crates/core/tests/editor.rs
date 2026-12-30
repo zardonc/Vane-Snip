@@ -415,3 +415,26 @@ fn text_discovers_system_fonts_and_renders_multilingual_color_emoji() {
             .any(|(index, p)| *index == "Hello 你好 😀".len() && p.x > 10.)
     );
 }
+#[test]
+fn hollow_rectangle_interior_does_not_block_redaction_but_edges_remain_selectable() {
+    use vane_core::editor::{EditorScene, Point, Style, Tool};
+    let mut scene = EditorScene::default();
+    let rectangle = scene.insert(
+        Tool::Rectangle,
+        vec![Point { x: 10., y: 10. }, Point { x: 90., y: 90. }],
+        Style::default(),
+        String::new(),
+    );
+    assert_eq!(scene.hit_test(Point { x: 50., y: 50. }, 5.), None);
+    assert_eq!(
+        scene.hit_test(Point { x: 10., y: 50. }, 5.),
+        Some(rectangle)
+    );
+    let redact = scene.insert(
+        Tool::Redact,
+        vec![Point { x: 40., y: 40. }, Point { x: 60., y: 60. }],
+        Style::default(),
+        String::new(),
+    );
+    assert_eq!(scene.hit_test(Point { x: 50., y: 50. }, 5.), Some(redact));
+}

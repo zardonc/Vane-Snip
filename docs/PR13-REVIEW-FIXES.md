@@ -1,5 +1,41 @@
 # PR #13 review repairs (#3, #4, #5)
 
+## December 30 review at `1bf4c24`
+
+The seven findings supplied against `main@69ebe967` are repaired as follows.
+This scope includes the capture foundation where required by the findings.
+
+| Axis / finding | Repair | Regression evidence |
+| --- | --- | --- |
+| Standards: shortcut conflict contrast | Conflict text and border use the current palette's `peach_ink`. Light contrast is 6.10:1; Dark is 10.78:1. | Actual helper-rendered text style is opaque and meets 4.5:1 under both live theme preferences. |
+| Standards: primary theme duplication | Editor and Shell call the existing shared primary-button configuration. | Existing rendered primary-button tests cover both appearances and normal/hover/pressed states. |
+| Standards: string-based OCR error classification | Native missing-language producers return `MissingOcrLanguages`; the result window preserves `anyhow::Error` and classifies by type before presentation. | Context wrappers preserve the type and bilingual help; generic string lookalikes are rejected. |
+| Spec: default Enter behavior | Enter copies the screenshot; Ctrl+R recognizes. Existing persisted custom bindings remain intact. | Actual settings defaults regression; the original Enter binding failed before the repair. |
+| Spec: stale image decode | Open/Paste allocate a request before acquisition. Clipboard and decode callbacks reject stale successes/errors before result replacement. | Controlled slow-A/fast-B completion through the real Shell boundary retains B and ignores A's error. |
+| Spec: redaction inside a hollow rectangle | Rectangle hit testing covers its painted border rather than empty interior. | Core border/interior assertions and actual GPUI Redact drag preserve the rectangle, selected tool and undo history. The old dock-action test now selects the border. |
+| Spec: secondary-screen menu ownership | Release coordinates clamp toward the selection interior; monitor gaps fall back to the largest selection intersection. | Negative-origin secondary edges, seam endpoints and cross-monitor drags in both directions select a monitor intersecting the selection. |
+
+Validation on December 30, 2026 passed `scripts/verify.ps1`: formatting, locked
+workspace/all-target checking, Clippy with warnings denied, the 559-package
+active Windows license guard, 104 tests (43 application, 60 core, 1 license
+guard; zero ignored), and doctests. Compilation and execution were separate,
+with a 60-second limit per executable. All four native smokes passed on the same
+application source: editor, Settings/capture, Windows OCR and result window.
+The final documentation updates followed these checks without source changes.
+
+Fresh independent focused Standards and Spec rechecks inspected the repair
+against `1bf4c24` and closed all three Standards and four Spec findings, with
+no new concrete findings in this scope. Their reports are retained at
+`target/implementation-evidence/seven-findings-{standards,spec}-recheck.md`.
+These are static repair reviews, not exhaustive whole-PR or manual acceptance.
+The race regression drives successful decode receivers in B-before-A order;
+stale/current error assertions call the production acceptance helper directly.
+Monitor regressions cover edges and seams; the gap fallback was inspected
+statically. Mixed-DPI hardware, third-party clipboard/save consumers, live IME,
+missing-language configuration and other native acceptance gates below remain.
+
+### Earlier review history
+
 Baseline: `bdf781e290e1fd53f49100728c64344bf1a0ad8013a93a450f198d8cfb041f6f`
 (2026-12-29). The external `review-fixes.md` receipt records the final commit,
 tree, branch, worktree, exact commands and complete log paths. This document

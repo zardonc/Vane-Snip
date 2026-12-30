@@ -381,6 +381,13 @@ impl EditorScene {
                     return false;
                 }
                 match n.tool {
+                    Tool::Rectangle => {
+                        let corners = n.bounds().corners();
+                        (0..4).any(|i| {
+                            segment_distance(p, corners[i], corners[(i + 1) % 4])
+                                <= tolerance + n.style.width / 2.
+                        })
+                    }
                     Tool::Pen | Tool::Highlighter | Tool::Arrow => {
                         let points = if n.tool == Tool::Pen {
                             smooth_points(&n.points)

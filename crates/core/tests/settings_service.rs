@@ -295,3 +295,15 @@ fn recorder_accepts_printscreen_and_function_keys_but_rejects_bare_letters_and_m
         "Ctrl + Alt + Win + A"
     );
 }
+#[test]
+fn default_enter_copies_capture_and_recognition_has_a_distinct_binding() {
+    let settings = vane_core::settings::ApplicationSettings::default();
+    let enter = vane_core::hotkeys::Shortcut::record(
+        "Enter",
+        vane_core::hotkeys::KeyModifiers::default(),
+        ShortcutAction::Copy,
+    )
+    .unwrap();
+    assert_eq!(settings.binding(ShortcutAction::Copy), Some(enter.clone()));
+    assert_ne!(settings.binding(ShortcutAction::Recognize), Some(enter));
+}

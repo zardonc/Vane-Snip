@@ -11,8 +11,15 @@ window; pinned windows retain their own image until close. A queued startup
 request retains only the latest replacement. Window creation failures return
 an error and drop queued images. The main image hub displays input failures;
 capture handoff releases frozen overlays and logs a failed native window open.
+Shell assigns an input request number before opening the image chooser or
+reading the clipboard. Clipboard and decode completions must still own the
+current number before opening or replacing a result or displaying an error.
 Recognition failures are displayed in the result window. Mode changes cancel
 the previous request and rerun against the same image.
+
+Keep `anyhow::Error` intact until displaying recognition failures. Identify
+`windows_ocr::MissingOcrLanguages` by type, including through context wrappers,
+to select the localized language-pack help before formatting other errors.
 
 For the editor's `RecognitionHook` boolean adapter, map `false` to `Text` and
 `true` to `Qr`, then invoke the same entry point. Register the callback once

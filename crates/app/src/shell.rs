@@ -3,24 +3,29 @@ use crate::{
     native,
     overlay::{self, SharedCapture},
 };
-use gpui::{
-    Anchor, Context, Subscription, Task, Window, WindowAppearance, div, prelude::*, px, rgb,
-};
+#[cfg(test)]
+use gpui::Anchor;
+use gpui::{Context, Subscription, Task, Window, WindowAppearance, div, prelude::*, px, rgb};
+#[cfg(test)]
+use gpui_kit::component::button::DropdownButton;
 use gpui_kit::component::{
     Theme, ThemeMode,
-    button::{Button, ButtonCustomVariant, ButtonVariants, DropdownButton},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
 };
 use std::rc::Rc;
 use vane_core::{
-    config::{Preferences, SettingsDatabase},
+    capture_service::CaptureMode,
+    config::Preferences,
+    hotkeys::ShortcutAction,
     i18n::{Catalog, Locale, LocalePreference},
     runtime::Background,
+    settings::SettingsService,
     theme::{Appearance, MAX_TOP_BAR_ACTIONS, Palette, TOP_BAR_HEIGHT, ThemePreference},
 };
 
 pub struct ShellServices {
     pub background: Rc<Background>,
-    pub database: SettingsDatabase,
+    pub settings: SettingsService,
     pub preferences: Preferences,
     pub tray: DesktopTray,
     pub events: async_channel::Receiver<DesktopEvent>,
@@ -39,27 +44,34 @@ gpui::actions!(
 );
 
 pub struct Shell {
-    theme: ThemePreference,
-    language: LocalePreference,
+    pub(crate) theme: ThemePreference,
+    pub(crate) language: LocalePreference,
     catalog: Catalog,
     system_language: String,
     status: &'static str,
     background: Rc<Background>,
-    database: SettingsDatabase,
-    tray: DesktopTray,
+    pub(crate) settings: SettingsService,
+    pub(crate) tray: DesktopTray,
+    pub(crate) recording: Option<ShortcutAction>,
+    pub(crate) settings_pinned: bool,
+    restore_after_capture: bool,
+    pub(crate) focus: gpui::FocusHandle,
     _events: Task<()>,
     capture_pending: bool,
     active: Option<SharedCapture>,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     _appearance: Subscription,
     _startup: Task<()>,
-    title_font: String,
     body_font: String,
     mono_font: String,
 }
 
 impl Shell {
-    pub fn new(services: ShellServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut services: ShellServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        services
+            .tray
+            .initialize_bindings(services.settings.current());
+        let focus = cx.focus_handle();
         let result = services.background.dispatch(async { "worker_ready" });
         let startup = cx.spawn(async move |this, cx| {
             if let Ok(status) = result.recv().await {
@@ -84,7 +96,21 @@ impl Shell {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |view, cx| match event {
                         DesktopEvent::Capture => view.request_capture(window, cx),
+                        DesktopEvent::Fullscreen => {
+                            view.request_capture_mode(CaptureMode::Fullscreen, window, cx)
+                        }
+                        DesktopEvent::WindowCapture => {
+                            view.request_capture_mode(CaptureMode::Window, window, cx)
+                        }
                         DesktopEvent::Open => native::show(window),
+                        DesktopEvent::Notice(message) => view.tray.notify(&message),
+                        DesktopEvent::CaptureEnded => {
+                            view.active = None;
+                            if view.restore_after_capture {
+                                native::show(window);
+                            }
+                            view.restore_after_capture = false;
+                        }
                         DesktopEvent::Quit => {
                             view.cancel_capture(cx);
                             cx.quit();
@@ -112,15 +138,18 @@ impl Shell {
             system_language: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
             status: "loading",
             background: services.background,
-            database: services.database,
+            settings: services.settings,
             error: services.tray.hotkey_error.clone(),
             tray: services.tray,
+            recording: None,
+            settings_pinned: false,
+            restore_after_capture: false,
+            focus,
             _events: event_task,
             capture_pending: false,
             active: None,
             _appearance: appearance,
             _startup: startup,
-            title_font: select_font(vane_core::theme::TITLE_FONTS),
             body_font: select_font(vane_core::theme::BODY_FONTS),
             mono_font: select_font(vane_core::theme::MONO_FONTS),
         };
@@ -128,13 +157,13 @@ impl Shell {
         view.apply_language();
         view
     }
-    fn locale(&self) -> Locale {
+    pub(crate) fn locale(&self) -> Locale {
         self.language.resolve(&self.system_language)
     }
-    fn text(&self, key: &'static str) -> String {
+    pub(crate) fn text(&self, key: &'static str) -> String {
         self.catalog.text(self.locale(), key).into()
     }
-    fn appearance(&self, window: &Window) -> Appearance {
+    pub(crate) fn appearance(&self, window: &Window) -> Appearance {
         let system = match window.appearance() {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
             _ => Appearance::Light,
@@ -151,6 +180,10 @@ impl Shell {
             theme.font_family = self.body_font.clone().into();
             theme.mono_font_family = self.mono_font.clone().into();
             configure_primary_buttons(theme, Palette::for_appearance(self.appearance(window)));
+            let palette = Palette::for_appearance(self.appearance(window));
+            theme.colors.sidebar = rgb(palette.canvas).into();
+            theme.colors.sidebar_accent = rgb(0x000000).into();
+            theme.colors.sidebar_accent_foreground = rgb(0xffffff).into();
         });
     }
     fn apply_language(&self) {
@@ -160,8 +193,13 @@ impl Shell {
         });
         self.tray.set_locale(self.locale());
     }
-    fn set_theme(&mut self, theme: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = self.database.save(&Preferences {
+    pub(crate) fn set_theme(
+        &mut self,
+        theme: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.settings.database().save(&Preferences {
             theme,
             language: self.language,
         }) {
@@ -173,8 +211,8 @@ impl Shell {
         self.apply_theme(window, cx);
         cx.notify();
     }
-    fn set_language(&mut self, language: LocalePreference, cx: &mut Context<Self>) {
-        if let Err(error) = self.database.save(&Preferences {
+    pub(crate) fn set_language(&mut self, language: LocalePreference, cx: &mut Context<Self>) {
+        if let Err(error) = self.settings.database().save(&Preferences {
             theme: self.theme,
             language,
         }) {
@@ -187,6 +225,14 @@ impl Shell {
         cx.notify();
     }
     pub fn request_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_capture_mode(CaptureMode::Region, window, cx);
+    }
+    pub(crate) fn request_capture_mode(
+        &mut self,
+        mode: CaptureMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture_pending
             || self
                 .active
@@ -195,24 +241,43 @@ impl Shell {
         {
             return;
         }
-        native::hide(window);
+        let cursor = crate::window_capture::cursor().ok();
+        self.restore_after_capture = !self.settings_pinned && native::is_visible(window);
+        if !self.settings_pinned {
+            native::hide(window);
+        }
         self.capture_pending = true;
         self.error = None;
         let frames = self.background.dispatch(async { native::freeze_desktop() });
         let background = self.background.clone();
         let locale = self.locale();
         let main_window = window.window_handle();
+        let options = overlay::CaptureOptions {
+            mode,
+            cursor,
+            preferences: self.settings.current().clone(),
+            events: Some(self.tray.sender()),
+        };
         cx.spawn(async move |this, cx| {
             let result = match frames.recv().await {
                 Ok(Ok(frames)) => {
-                    let pending = cx.update(|cx| overlay::launch(frames, background, locale, cx));
+                    let pending = cx.update(|cx| {
+                        overlay::launch_with_options(frames, background, locale, options, cx)
+                    });
                     pending.await
                 }
                 Ok(Err(error)) => Err(error),
                 Err(error) => Err(anyhow::anyhow!(error.to_string())),
             };
             if result.is_err() {
-                let _ = main_window.update(cx, |_, window, _| native::show(window));
+                let _ = main_window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |view, _| {
+                        if view.restore_after_capture {
+                            native::show(window);
+                        }
+                        view.restore_after_capture = false;
+                    });
+                });
             }
             let _ = this.update(cx, |view, cx| {
                 view.capture_pending = false;
@@ -283,136 +348,11 @@ pub fn top_bar(actions: Vec<gpui::AnyElement>, palette: Palette) -> gpui::Div {
         .child(div().flex().items_center().gap_2().children(actions))
 }
 
-fn badge(label: String, color: u32, palette: Palette) -> gpui::Div {
-    div()
-        .rounded_full()
-        .px_3()
-        .py_1()
-        .bg(rgb(color))
-        .text_sm()
-        .text_color(rgb(palette.ink))
-        .child(label)
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_appearance(self.appearance(window));
-        let theme_labels = (self.text("light"), self.text("dark"), self.text("system"));
-        let language_labels = (
-            self.text("chinese"),
-            self.text("english"),
-            self.text("system"),
-        );
-        let actions = vec![
-            DropdownButton::new("theme-menu")
-                .button(pill("theme", self.text("theme"), false, p, cx))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    menu.menu(theme_labels.0.clone(), Box::new(LightTheme))
-                        .menu(theme_labels.1.clone(), Box::new(DarkTheme))
-                        .menu(theme_labels.2.clone(), Box::new(SystemTheme))
-                })
-                .into_any_element(),
-            DropdownButton::new("language-menu")
-                .button(pill("language", self.text("language"), false, p, cx))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    menu.menu(language_labels.0.clone(), Box::new(ChineseLanguage))
-                        .menu(language_labels.1.clone(), Box::new(EnglishLanguage))
-                        .menu(language_labels.2.clone(), Box::new(SystemLanguage))
-                })
-                .into_any_element(),
-        ];
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.canvas))
-            .text_color(rgb(p.ink))
-            .font_family(self.body_font.clone())
-            .on_action(
-                cx.listener(|v, _: &LightTheme, w, cx| v.set_theme(ThemePreference::Light, w, cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &DarkTheme, w, cx| v.set_theme(ThemePreference::Dark, w, cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &SystemTheme, w, cx| {
-                    v.set_theme(ThemePreference::System, w, cx)
-                }),
-            )
-            .on_action(cx.listener(|v, _: &ChineseLanguage, _, cx| {
-                v.set_language(LocalePreference::Chinese, cx)
-            }))
-            .on_action(cx.listener(|v, _: &EnglishLanguage, _, cx| {
-                v.set_language(LocalePreference::English, cx)
-            }))
-            .on_action(cx.listener(|v, _: &SystemLanguage, _, cx| {
-                v.set_language(LocalePreference::System, cx)
-            }))
-            .child(top_bar(actions, p))
-            .when_some(self.error.clone(), |view, error| {
-                view.child(
-                    div()
-                        .px_6()
-                        .py_2()
-                        .bg(rgb(p.peach))
-                        .text_color(rgb(p.ink))
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap_6()
-                    .p_10()
-                    .child(
-                        div()
-                            .font_family(self.title_font.clone())
-                            .text_3xl()
-                            .child(self.text("title")),
-                    )
-                    .child(div().text_color(rgb(p.muted)).child(self.text("subtitle")))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(badge(self.text("offline"), p.sage, p))
-                            .child(badge(self.text("private"), p.aqua, p))
-                            .child(badge(self.text("remote"), p.peach, p)),
-                    )
-                    .child(
-                        div()
-                            .rounded(px(28.))
-                            .p_6()
-                            .bg(rgb(p.surface))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(self.text(self.status))
-                                    .child(
-                                        div()
-                                            .font_family(self.mono_font.clone())
-                                            .text_sm()
-                                            .child(self.text("hotkey")),
-                                    ),
-                            )
-                            .child(pill("capture", self.text("start"), true, p, cx).on_click(
-                                cx.listener(|v, _, w, cx| {
-                                    v.request_capture(w, cx);
-                                }),
-                            )),
-                    ),
-            )
+        crate::settings_center::render(self, window, cx)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

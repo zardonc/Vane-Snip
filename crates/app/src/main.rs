@@ -5,7 +5,9 @@ mod desktop;
 mod native;
 mod output;
 mod overlay;
+mod settings_center;
 mod shell;
+mod window_capture;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};
 use vane_core::config::{SettingsDatabase, resolve_data_directory};
@@ -25,6 +27,7 @@ fn main() -> anyhow::Result<()> {
     };
     let database = SettingsDatabase::open(&data)?;
     let preferences = database.load()?;
+    let settings = vane_core::settings::SettingsService::new(database)?;
     let locale = preferences
         .language
         .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into()));
@@ -42,7 +45,7 @@ fn main() -> anyhow::Result<()> {
             };
             let services = shell::ShellServices {
                 background,
-                database,
+                settings,
                 preferences,
                 tray,
                 events,

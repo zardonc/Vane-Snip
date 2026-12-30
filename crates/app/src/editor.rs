@@ -799,7 +799,7 @@ pub fn smoke(background: Rc<Background>, locale: Locale, cx: &mut App) -> Task<a
         output::save(&overlay_capture,std::path::Path::new("target/implementation-evidence/capture-native-color.png"))?;
         let center=((overlay_capture.height/2*overlay_capture.width+overlay_capture.width/2)*4)as usize;
         anyhow::ensure!(overlay_capture.rgba[center..center+3].iter().zip([17,101,231]).all(|(actual,expected)|actual.abs_diff(expected)<=2),"Capture preview swapped source color channels: {:?}",&overlay_capture.rgba[center..center+4]);
-        anyhow::ensure!(&overlays.borrow().session.crop()?.rgba[..4]==[17,101,231,255],"Preview conversion changed capture output pixels");
+        anyhow::ensure!(overlays.borrow().session.crop()?.rgba[..4]==[17,101,231,255],"Preview conversion changed capture output pixels");
         cx.update(|cx|crate::overlay::close_all(&overlays,cx));
         drop(overlays);
         cx.update(|cx|{let handles:Vec<_>=cx.global::<Editors>().views.values().map(|(h,_)|*h).collect();for handle in handles{let _=handle.update(cx,|_,window,_|window.remove_window());}});

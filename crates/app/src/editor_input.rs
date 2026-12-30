@@ -31,6 +31,52 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let visual = self.editing.as_ref().and_then(|edit| {
+            if !matches!(key, "left" | "right") || edit.buffer.marked.is_some() {
+                return None;
+            }
+            let selection = &edit.buffer.selection;
+            let anchor = if shift {
+                edit.anchor.unwrap_or(selection.start)
+            } else {
+                selection.start
+            };
+            let active = if shift && anchor == selection.end {
+                selection.start
+            } else {
+                selection.end
+            };
+            if !shift && !selection.is_empty() {
+                let a = (selection.start, self.caret(selection.start));
+                let b = (selection.end, self.caret(selection.end));
+                let order =
+                    a.1.y
+                        .total_cmp(&b.1.y)
+                        .then_with(|| a.1.x.total_cmp(&b.1.x));
+                return Some(if (key == "left") == order.is_lt() {
+                    a
+                } else {
+                    b
+                });
+            }
+            let current = self.active_caret(active);
+            let right = key == "right";
+            self.carets
+                .iter()
+                .copied()
+                .filter(|(_, p)| {
+                    let order =
+                        p.y.total_cmp(&current.y)
+                            .then_with(|| p.x.total_cmp(&current.x));
+                    if right { order.is_gt() } else { order.is_lt() }
+                })
+                .min_by(|(a_index, a), (b_index, b)| {
+                    let order = a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x));
+                    let order = if right { order } else { order.reverse() };
+                    order.then_with(|| a_index.abs_diff(active).cmp(&b_index.abs_diff(active)))
+                })
+                .or(Some((active, current)))
+        });
         let Some(edit) = self.editing.as_mut() else {
             return false;
         };
@@ -64,7 +110,6 @@ impl Editor {
                 true
             }
             "left" | "right" | "home" | "end" => {
-                edit.caret_affinity = None;
                 let anchor = if shift {
                     *edit.anchor.get_or_insert(selected.start)
                 } else {
@@ -77,21 +122,11 @@ impl Editor {
                     selected.end
                 };
                 let pos = match key {
-                    "left" if !shift && !selected.is_empty() => selected.start,
-                    "right" if !shift && !selected.is_empty() => selected.end,
-                    "left" => text[..active]
-                        .char_indices()
-                        .last()
-                        .map(|(i, _)| i)
-                        .unwrap_or(0),
-                    "right" => text[active..]
-                        .chars()
-                        .next()
-                        .map(|c| active + c.len_utf8())
-                        .unwrap_or(active),
+                    "left" | "right" => visual.map(|(byte, _)| byte).unwrap_or(active),
                     "home" => 0,
                     _ => text.len(),
                 };
+                edit.caret_affinity = visual.filter(|_| matches!(key, "left" | "right"));
                 edit.buffer.selection = if shift {
                     anchor.min(pos)..anchor.max(pos)
                 } else {

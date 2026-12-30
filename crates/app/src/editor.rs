@@ -1859,6 +1859,51 @@ mod tests {
         });
     }
     #[gpui::test]
+    fn arrows_visit_each_character_in_a_ligature_candidate(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("office");
+        cx.simulate_keystrokes("home");
+        for offset in 1..=6 {
+            cx.simulate_keystrokes("right");
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.editing.as_ref().unwrap().buffer.selection, offset..offset)
+            });
+        }
+    }
+    #[gpui::test]
+    fn arrow_keys_follow_visual_direction_in_right_to_left_and_mixed_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("אב");
+        cx.simulate_keystrokes("right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 2..2)
+        });
+        cx.simulate_keystrokes("right left shift-left");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 2..4)
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                use gpui::EntityInputHandler;
+                let len = v.text_length_utf16(window, cx).unwrap();
+                v.replace_text_in_range(Some(0..len), "abc אבג xyz", window, cx);
+                v.set_selected_text_range(6..6, window, cx);
+            })
+        });
+        cx.simulate_keystrokes("right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 6..6)
+        });
+    }
+    #[gpui::test]
     fn right_to_left_text_has_directional_carets_and_selection(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor_window(cx);
         cx.simulate_keystrokes("t");

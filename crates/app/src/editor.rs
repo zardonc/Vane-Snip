@@ -1859,6 +1859,58 @@ mod tests {
         });
     }
     #[gpui::test]
+    #[ignore = "mixed-direction visual selection requires discontiguous logical ranges"]
+    fn shift_selection_from_latin_into_rtl_selects_visual_characters(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc אבג xyz");
+        cx.simulate_keystrokes("home shift-right shift-right shift-right shift-right shift-right");
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |v, _| {
+            let edit = v.editing.as_ref().unwrap();
+            assert_eq!(edit.buffer.text, "אב xyz");
+        });
+    }
+    #[gpui::test]
+    fn shift_selection_across_bidi_boundary_matches_the_visible_character(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc אבג xyz");
+        let p = view.read_with(cx, |v, _| {
+            let p = v
+                .carets
+                .iter()
+                .filter(|(byte, _)| *byte == 10)
+                .min_by(|(_, a), (_, b)| a.x.total_cmp(&b.x))
+                .unwrap()
+                .1;
+            stage.origin + point(px(p.x * v.zoom), px((p.y + 3.) * v.zoom))
+        });
+        cx.simulate_click(p, Modifiers::default());
+        // A drag ending at its starting position leaves an anchor on an empty selection.
+        view.update(cx, |v, _| {
+            let edit = v.editing.as_mut().unwrap();
+            edit.anchor = Some(edit.buffer.selection.start);
+        });
+        cx.simulate_keystrokes("shift-right");
+        view.read_with(cx, |v, _| {
+            let edit = v.editing.as_ref().unwrap();
+            assert_eq!(&edit.buffer.text[edit.buffer.selection.clone()], "ג");
+        });
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "abc אב xyz")
+        });
+    }
+    #[gpui::test]
     fn arrows_visit_each_character_in_a_ligature_candidate(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor_window(cx);
         cx.simulate_keystrokes("t");

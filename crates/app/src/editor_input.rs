@@ -77,6 +77,25 @@ impl Editor {
                 })
                 .or(Some((active, current)))
         });
+        let visual_anchor = self.editing.as_ref().and_then(|edit| {
+            if !shift || !edit.buffer.selection.is_empty() {
+                return None;
+            }
+            let (next, _) = visual?;
+            let current = self.active_caret(edit.buffer.selection.start);
+            self.carets
+                .iter()
+                .filter(|(_, p)| (p.x - current.x).abs() < 0.01 && (p.y - current.y).abs() < 0.01)
+                .map(|(byte, _)| *byte)
+                .filter(|byte| {
+                    let range = (*byte).min(next)..(*byte).max(next);
+                    edit.buffer
+                        .text
+                        .get(range)
+                        .is_some_and(|s| s.chars().count() == 1)
+                })
+                .min_by_key(|byte| byte.abs_diff(edit.buffer.selection.start))
+        });
         let Some(edit) = self.editing.as_mut() else {
             return false;
         };
@@ -111,7 +130,14 @@ impl Editor {
             }
             "left" | "right" | "home" | "end" => {
                 let anchor = if shift {
-                    *edit.anchor.get_or_insert(selected.start)
+                    if selected.is_empty()
+                        && let Some(visual_anchor) = visual_anchor
+                    {
+                        edit.anchor = Some(visual_anchor);
+                    }
+                    *edit
+                        .anchor
+                        .get_or_insert(visual_anchor.unwrap_or(selected.start))
                 } else {
                     edit.anchor = None;
                     selected.start

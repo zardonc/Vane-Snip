@@ -112,7 +112,14 @@ pub fn launch_with_options(
         let mut first = None;
         for frame in frames {
             let bounds = frame.bounds;
-            let image = crate::preview::render_image(bounds.width, bounds.height, &frame.rgba)?;
+            let image = match crate::preview::render_image(bounds.width, bounds.height, &frame.rgba)
+            {
+                Ok(image) => image,
+                Err(error) => {
+                    close_all(&state, cx);
+                    return Err(error);
+                }
+            };
             let state_for_window = state.clone();
             let runtime = background.clone();
             let pending = cx.update(|cx| {
@@ -144,13 +151,14 @@ pub fn launch_with_options(
             });
             match pending.await {
                 Ok((handle, view)) => {
-                    if let Err(error) = handle
-                        .update(cx, |_, window, _| native::position_overlay(window, bounds))?
-                    {
+                    state.borrow_mut().windows.push(handle);
+                    let positioned = handle
+                        .update(cx, |_, window, _| native::position_overlay(window, bounds))
+                        .and_then(|result| result);
+                    if let Err(error) = positioned {
                         close_all(&state, cx);
                         return Err(error);
                     }
-                    state.borrow_mut().windows.push(handle);
                     if first.is_none() {
                         first = Some((handle, view));
                     }

@@ -54,5 +54,9 @@ combination. The shared magnifier panel now sets explicit `#002107` text on its
 white background, and the same regression passes in both light and dark modes
 with opaque text and at least 7:1 contrast. The full verification passed with
 17 tests and doctests; complete logs are retained as
-`target/implementation-evidence/magnifier-fix-verification.log`. Independent
-recheck of this last correction is pending.
+`target/implementation-evidence/magnifier-fix-verification.log`. The independent
+Spec recheck reviewed `64f9ea3`, confirmed both primary-color and magnifier P2
+findings resolved, and reported no new actionable code findings. It also
+confirmed the regression exercises actual Kit Root inheritance. The Standards
+follow-up for this correction failed with `429 Too Many Requests`; a separate
+retry has been requested.

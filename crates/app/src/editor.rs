@@ -1294,29 +1294,15 @@ impl Render for Editor {
                                     .node(edit.id)
                                     .map(|n| n.style.font_size * 1.25)
                                     .unwrap_or(24.);
-                                for (byte, ch) in edit.buffer.text.char_indices() {
-                                    if byte < selection.start || byte >= selection.end || ch == '\n'
-                                    {
-                                        continue;
-                                    }
-                                    let start = view.caret(byte);
-                                    let end = view
-                                        .carets
-                                        .iter()
-                                        .find(|(index, point)| {
-                                            *index == byte + ch.len_utf8()
-                                                && (point.y - start.y).abs() < 1.0
-                                        })
-                                        .map(|(_, point)| *point)
-                                        .unwrap_or_else(|| view.caret(byte + ch.len_utf8()));
-                                    if (start.y - end.y).abs() < 1.0 && end.x > start.x {
+                                if let Some(node) = view.document.scene.node(edit.id) {
+                                    for rect in node.text_selection(selection.clone()) {
                                         window.paint_quad(gpui::fill(
                                             Bounds::new(
                                                 bounds.origin
-                                                    + point(px(start.x * zoom), px(start.y * zoom)),
+                                                    + point(px(rect.x * zoom), px(rect.y * zoom)),
                                                 gpui::size(
-                                                    px((end.x - start.x) * zoom),
-                                                    px(h * zoom),
+                                                    px(rect.width * zoom),
+                                                    px(rect.height * zoom),
                                                 ),
                                             ),
                                             gpui::rgba(0x4788ff55),
@@ -1833,6 +1819,18 @@ mod tests {
                     (f32::from(actual.origin.y - stage.origin.y) - previous_end.y * zoom).abs()
                         < 0.1
                 );
+                let utf16 = v
+                    .editing
+                    .as_ref()
+                    .unwrap()
+                    .buffer
+                    .to_utf16(boundary..boundary);
+                v.set_selected_text_range(utf16.clone(), window, cx);
+                let repeated = v.bounds_for_range(utf16, v.stage, window, cx).unwrap();
+                assert!(
+                    (f32::from(repeated.origin.y - stage.origin.y) - previous_end.y * zoom).abs()
+                        < 0.1
+                );
             })
         });
         let next_start = view.read_with(cx, |v, _| {
@@ -1858,6 +1856,64 @@ mod tests {
                     (f32::from(actual.origin.y - stage.origin.y) - next_start.y * zoom).abs() < 0.1
                 );
             })
+        });
+    }
+    #[gpui::test]
+    fn right_to_left_text_has_directional_carets_and_selection(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("א");
+        view.update(cx, |v, cx| {
+            assert!(
+                v.caret(0).x > v.caret("א".len()).x,
+                "logical RTL start must be to the right of its end"
+            );
+            v.editing.as_mut().unwrap().buffer.selection = 0.."א".len();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(window.painted_quads().iter().any(|q| q.background
+                == gpui::solid_background(gpui::rgba(0x4788ff55))
+                && q.bounds.size.width.0 > 0.));
+        });
+    }
+    #[gpui::test]
+    fn mixed_direction_selection_highlights_only_the_selected_character(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc אבג xyz");
+        let (left, width, zoom) = view.update(cx, |v, cx| {
+            let start = v.caret(6);
+            let end = v.caret(8);
+            assert!(start.x > end.x);
+            v.editing.as_mut().unwrap().buffer.selection = 6..8;
+            cx.notify();
+            (end.x, start.x - end.x, v.zoom)
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let selected: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == gpui::solid_background(gpui::rgba(0x4788ff55)))
+                .collect();
+            assert_eq!(selected.len(), 1);
+            assert!(
+                (selected[0].bounds.origin.x.0 - (f32::from(stage.origin.x) + left * zoom) * scale)
+                    .abs()
+                    < 1.
+            );
+            assert!((selected[0].bounds.size.width.0 - width * zoom * scale).abs() < 1.);
         });
     }
     #[gpui::test]

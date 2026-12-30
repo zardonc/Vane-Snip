@@ -1,8 +1,9 @@
 //! Editable objects use original image pixels. Preview and every output share this exporter.
 use crate::ports::Raster;
 use anyhow::{Context, ensure};
-use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache};
 use std::cell::RefCell;
+use std::ops::Range;
 use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
     PremultipliedColorU8, Rect, Stroke, Transform,
@@ -180,6 +181,9 @@ impl Node {
                 })
                 .collect()
         })
+    }
+    pub fn text_selection(&self, selection: Range<usize>) -> Vec<SceneBounds> {
+        TEXT_LAYOUT.with(|renderer| renderer.borrow_mut().text_selection(self, selection))
     }
     fn with_text_layout<T>(&self, read: impl FnOnce(&TextBoundsCache) -> T) -> T {
         let width = self.box_bounds().width;
@@ -571,17 +575,50 @@ impl RasterExport {
     pub fn text_carets(&mut self, node: &Node) -> Vec<(usize, Point)> {
         node.text_carets()
     }
+    fn text_selection(&mut self, node: &Node, selection: Range<usize>) -> Vec<SceneBounds> {
+        if selection.is_empty() {
+            return Vec::new();
+        }
+        let buffer = self.text_buffer(node);
+        let origin = node.box_bounds();
+        let lines: Vec<_> = node.text.split('\n').collect();
+        let mut result = Vec::new();
+        for run in buffer.layout_runs() {
+            let offset = lines
+                .iter()
+                .take(run.line_i)
+                .map(|s| s.len() + 1)
+                .sum::<usize>();
+            let line_end = offset + lines[run.line_i].len();
+            if selection.start >= line_end || selection.end <= offset {
+                continue;
+            }
+            let start = selection
+                .start
+                .saturating_sub(offset)
+                .min(lines[run.line_i].len());
+            let end = selection
+                .end
+                .saturating_sub(offset)
+                .min(lines[run.line_i].len());
+            for (x, width) in
+                run.highlight(Cursor::new(run.line_i, start), Cursor::new(run.line_i, end))
+            {
+                result.push(SceneBounds {
+                    x: origin.x + x,
+                    y: origin.y + run.line_top,
+                    width,
+                    height: run.line_height,
+                });
+            }
+        }
+        result
+    }
     fn layout_text(&mut self, node: &Node) -> (f32, Vec<(usize, Point)>) {
         let buffer = self.text_buffer(node);
         let origin = SceneBounds::default();
         let mut height = node.style.font_size * 1.25;
-        let mut carets = vec![(
-            0,
-            Point {
-                x: origin.x,
-                y: origin.y,
-            },
-        )];
+        let mut carets = Vec::new();
         let lines: Vec<_> = node.text.split('\n').collect();
         for run in buffer.layout_runs() {
             height = height.max(run.line_top + run.line_height);
@@ -602,21 +639,35 @@ impl RasterExport {
                 ));
             }
             for glyph in run.glyphs {
+                let (start_x, end_x) = if glyph.level.is_rtl() {
+                    (glyph.x + glyph.w, glyph.x)
+                } else {
+                    (glyph.x, glyph.x + glyph.w)
+                };
                 carets.push((
                     offset + glyph.start,
                     Point {
-                        x: origin.x + glyph.x,
+                        x: origin.x + start_x,
                         y: origin.y + run.line_top,
                     },
                 ));
                 carets.push((
                     offset + glyph.end,
                     Point {
-                        x: origin.x + glyph.x + glyph.w,
+                        x: origin.x + end_x,
                         y: origin.y + run.line_top,
                     },
                 ));
             }
+        }
+        if carets.is_empty() {
+            carets.push((
+                0,
+                Point {
+                    x: origin.x,
+                    y: origin.y,
+                },
+            ));
         }
         (height, carets)
     }

@@ -252,9 +252,12 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(edit) = self.editing.as_mut() {
-            edit.buffer.selection = edit.buffer.from_utf16(range);
+            let selection = edit.buffer.from_utf16(range);
+            if selection != edit.buffer.selection || !selection.is_empty() {
+                edit.caret_affinity = None;
+            }
+            edit.buffer.selection = selection;
             edit.anchor = None;
-            edit.caret_affinity = None;
         }
         window.notify_text_selection_changed(&self.focus);
         cx.notify();

@@ -32,6 +32,21 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn shortcut_label(&self, locale: Locale, action: crate::hotkeys::ShortcutAction) -> &str {
+        use crate::hotkeys::ShortcutAction::*;
+        let key = match action {
+            Region => "key_region",
+            Fullscreen => "key_fullscreen",
+            Window => "key_window",
+            Settings => "settings",
+            Copy => "copy",
+            Save => "save",
+            Recognize => "recognize",
+            Edit => "annotate",
+            Cancel => "cancel",
+        };
+        self.text(locale, key)
+    }
     /// Format operation feedback at the presentation boundary using the active locale.
     pub fn error(&self, locale: Locale, error: &anyhow::Error) -> String {
         use crate::feedback::Feedback;
@@ -45,23 +60,10 @@ impl Catalog {
             Some(Feedback::UnsupportedImageExtension) => {
                 self.text(locale, "error_image_extension").into()
             }
-            Some(Feedback::DuplicateKey { key, action }) => {
-                use crate::hotkeys::ShortcutAction::*;
-                let action_key = match action {
-                    Region => "key_region",
-                    Fullscreen => "key_fullscreen",
-                    Window => "key_window",
-                    Settings => "settings",
-                    Copy => "copy",
-                    Save => "save",
-                    Recognize => "recognize",
-                    Edit => "annotate",
-                    Cancel => "cancel",
-                };
-                self.text(locale, "error_duplicate_key")
-                    .replace("{key}", key)
-                    .replace("{action}", self.text(locale, action_key))
-            }
+            Some(Feedback::DuplicateKey { key, action }) => self
+                .text(locale, "error_duplicate_key")
+                .replace("{key}", key)
+                .replace("{action}", self.shortcut_label(locale, *action)),
             Some(Feedback::UnavailableKey { key, details }) => format!(
                 "{}\n{}: {details}",
                 self.text(locale, "error_unavailable_key")

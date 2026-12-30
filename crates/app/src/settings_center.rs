@@ -310,17 +310,7 @@ pub fn render_with_actions(
                     )
                 })
                 .unwrap_or_default();
-            let action_key = match action {
-                ShortcutAction::Region => "key_region",
-                ShortcutAction::Fullscreen => "key_fullscreen",
-                ShortcutAction::Window => "key_window",
-                ShortcutAction::Settings => "settings",
-                ShortcutAction::Copy => "copy",
-                ShortcutAction::Save => "save",
-                ShortcutAction::Recognize => "recognize",
-                ShortcutAction::Edit => "annotate",
-                ShortcutAction::Cancel => "cancel",
-            };
+            let action_label = Catalog::bundled().shortcut_label(locale, action).to_owned();
             let record = weak.clone();
             let restore = weak.clone();
             let clear = weak.clone();
@@ -373,7 +363,7 @@ pub fn render_with_actions(
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(text(action_key))
+                        .child(action_label)
                         .child(controls),
                 )
                 .when_some(error, |row, error| {

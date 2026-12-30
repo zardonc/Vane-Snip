@@ -41,8 +41,8 @@ schema-1 preferences. No screenshot bytes enter SQLite.
   the editor and recognition workers should preserve their own action branches.
 - `settings_center::render_with_actions` accepts extra header elements for the
   recognition worker's Open/Paste entry points. The pin action is appended; the
-  shared header enforces the four-action limit. The regular `render` supplies
-  no additional input actions.
+  shared header enforces the four-action limit. Pass an empty action vector when
+  no additional input actions are needed.
 
 Fullscreen shows a 250ms selection border before quick actions or silent
 output. Silent copy writes the Windows image clipboard. Silent save writes a

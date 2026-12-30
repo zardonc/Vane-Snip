@@ -18,11 +18,16 @@ For the editor's `RecognitionHook` boolean adapter, map `false` to `Text` and
 `true` to `Qr`, then invoke the same entry point. Register the callback once
 after `gpui_kit::init`. The editor worker owns the callback's global type.
 
-Issue #3's `settings_center::render_with_actions(view, window, cx, actions)`
-accepts the main-window Open/Paste action elements; use it when integrating the
-settings center. Keep `ShellServices.settings: SettingsService` and the region
-`request_capture` entry point from that worker. The current standalone Shell
-adds image actions beside the capture entry point.
+The integrated Shell calls issue #3's
+`settings_center::render_with_actions(view, window, cx, actions)` with Open/Paste
+action elements. The Settings center appends its pin action within the shared
+four-action header limit and retains its capture capsule and settings pages.
+`ShellServices.settings: SettingsService` owns the settings database; the region
+`request_capture` entry point and all fullscreen/window/tray events are retained.
+Capture Text/QR actions read `session.crop()`, including an acquired window
+buffer, release the capture and send `CaptureEnded` while handing the image to an
+independent result. Both recognition modes wait while capture acquisition/output is
+busy. The editor callback remains issue #4's integration responsibility.
 
 `vane_core::recognition::OcrManager` owns a single in-memory source. Its tickets
 hold weak cache references and cancellation tokens. `close` clears the cache

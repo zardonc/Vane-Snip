@@ -141,3 +141,23 @@ pub fn save(raster: &Raster, path: &std::path::Path) -> anyhow::Result<()> {
         .context("Cannot save image")?;
     Ok(())
 }
+pub fn default_save_directory() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Pictures")
+        .join("Vane-Snip")
+}
+pub fn save_silent(raster: &Raster, directory: &std::path::Path) -> anyhow::Result<PathBuf> {
+    ensure!(
+        directory.is_absolute(),
+        "Silent output needs an absolute directory"
+    );
+    std::fs::create_dir_all(directory)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let path = directory.join(format!("Screenshot-{stamp}.png"));
+    save(raster, &path)?;
+    Ok(path)
+}

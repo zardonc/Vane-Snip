@@ -1,4 +1,4 @@
-use crate::{native, output, shell::pill};
+use crate::{desktop::DesktopEvent, native, output, shell::pill, window_capture};
 use gpui::{
     Anchor, AnyWindowHandle, Context, DispatchPhase, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, RenderImage, Task, Window, canvas, div, img, prelude::*, px, rgb,
@@ -12,12 +12,21 @@ use vane_core::{
         CaptureAction, CaptureSession, Frame, Outcome, PhysicalPoint, PhysicalRect, handles,
         outside_panel,
     },
+    capture_service::{CaptureMode, CaptureService, WindowTarget},
     i18n::{Catalog, Locale},
     runtime::Background,
+    settings::{ApplicationSettings, FullscreenOutput},
     theme::{Appearance, Palette},
 };
 
 gpui::actions!(capture_menu, [ExtractText, DecodeQr]);
+#[derive(Clone, Default)]
+pub struct CaptureOptions {
+    pub mode: CaptureMode,
+    pub cursor: Option<PhysicalPoint>,
+    pub preferences: ApplicationSettings,
+    pub events: Option<async_channel::Sender<DesktopEvent>>,
+}
 pub struct CaptureWindows {
     pub session: CaptureSession,
     pub windows: Vec<AnyWindowHandle>,
@@ -25,6 +34,10 @@ pub struct CaptureWindows {
     owner: PhysicalRect,
     busy: bool,
     message: Option<String>,
+    hovered: Option<WindowTarget>,
+    press: Option<(PhysicalPoint, Option<WindowTarget>)>,
+    options: CaptureOptions,
+    feedback: bool,
 }
 impl CaptureWindows {
     pub fn new(frames: Vec<Frame>) -> anyhow::Result<Self> {
@@ -42,21 +55,49 @@ impl CaptureWindows {
             owner,
             busy: false,
             message: None,
+            hovered: None,
+            press: None,
+            options: CaptureOptions::default(),
+            feedback: false,
         })
     }
 }
 pub type SharedCapture = Rc<RefCell<CaptureWindows>>;
 
-pub fn launch(
+pub fn launch_with_options(
     frames: Vec<Frame>,
     background: Rc<Background>,
     locale: Locale,
+    options: CaptureOptions,
     cx: &mut gpui::App,
 ) -> Task<anyhow::Result<SharedCapture>> {
-    let state = CaptureWindows::new(frames);
+    let state = CaptureWindows::new(frames).and_then(|mut state| {
+        if options.mode == CaptureMode::Fullscreen {
+            let cursor = options
+                .cursor
+                .map(Ok)
+                .unwrap_or_else(window_capture::cursor)?;
+            let selected = CaptureService::fullscreen(
+                &mut state.session,
+                options.preferences.fullscreen_scope,
+                cursor,
+            )?;
+            state.cursor = cursor;
+            state.owner = state
+                .session
+                .frames()
+                .iter()
+                .find(|frame| frame.bounds.contains(cursor))
+                .map_or(selected, |frame| frame.bounds);
+            state.feedback = true;
+        }
+        state.options = options;
+        Ok(state)
+    });
     cx.spawn(async move |cx| {
         let state = Rc::new(RefCell::new(state?));
         let frames = state.borrow().session.frames().to_vec();
+        let mut first = None;
         for frame in frames {
             let bounds = frame.bounds;
             let image =
@@ -93,7 +134,7 @@ pub fn launch(
                 )
             });
             match pending.await {
-                Ok((handle, _view)) => {
+                Ok((handle, view)) => {
                     if let Err(error) = handle
                         .update(cx, |_, window, _| native::position_overlay(window, bounds))?
                     {
@@ -101,12 +142,42 @@ pub fn launch(
                         return Err(error);
                     }
                     state.borrow_mut().windows.push(handle);
+                    if first.is_none() {
+                        first = Some((handle, view));
+                    }
                 }
                 Err(error) => {
                     close_all(&state, cx);
                     return Err(error);
                 }
             }
+        }
+        if state.borrow().feedback {
+            let feedback_state = state.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let action = {
+                    let mut state = feedback_state.borrow_mut();
+                    state.feedback = false;
+                    if !state.session.has_snapshot() {
+                        return;
+                    }
+                    match state.options.preferences.fullscreen_output {
+                        FullscreenOutput::Menu => None,
+                        FullscreenOutput::Copy => Some(CaptureAction::Copy),
+                        FullscreenOutput::Save => Some(CaptureAction::Save),
+                    }
+                };
+                if let (Some(action), Some((handle, view))) = (action, first) {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.perform(action, window, cx));
+                    });
+                }
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
         }
         Ok(state)
     })
@@ -115,6 +186,9 @@ pub fn close_all<C: gpui::AppContext>(state: &SharedCapture, cx: &mut C) {
     let handles = {
         let mut state = state.borrow_mut();
         state.session.complete();
+        if let Some(events) = &state.options.events {
+            let _ = events.try_send(DesktopEvent::CaptureEnded);
+        }
         std::mem::take(&mut state.windows)
     };
     for handle in handles {
@@ -155,6 +229,15 @@ impl Overlay {
     }
     fn text(&self, key: &'static str) -> String {
         self.catalog.text(self.locale, key).into()
+    }
+    fn notice(&self, key: &'static str) {
+        let state = self.state.borrow();
+        if state.options.mode == CaptureMode::Fullscreen
+            && state.options.preferences.fullscreen_output != FullscreenOutput::Menu
+            && let Some(events) = &state.options.events
+        {
+            let _ = events.try_send(DesktopEvent::Notice(self.text(key)));
+        }
     }
     fn point(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> PhysicalPoint {
         PhysicalPoint {
@@ -198,6 +281,11 @@ impl Overlay {
             return;
         }
         let radius = (8. * window.scale_factor()).ceil() as i32;
+        if !self.state.borrow().session.is_selected() {
+            let target = CaptureService::hover(&window_capture::targets(), point);
+            self.state.borrow_mut().press = Some((point, target));
+            self.state.borrow_mut().hovered = None;
+        }
         self.state.borrow_mut().session.begin_adjust(point, radius);
         native::capture_mouse(window);
         cx.refresh_windows();
@@ -209,6 +297,8 @@ impl Overlay {
             state.cursor = point;
             if state.session.is_dragging() {
                 state.session.drag_to(point);
+            } else if !state.session.is_selected() && !state.busy {
+                state.hovered = CaptureService::hover(&window_capture::targets(), point);
             }
         }
         cx.refresh_windows();
@@ -219,6 +309,45 @@ impl Overlay {
         }
         let point = self.point(event.position, window);
         native::release_mouse();
+        let pressed = self.state.borrow_mut().press.take();
+        if let Some((start, Some(target))) = pressed
+            && (i64::from(point.x) - i64::from(start.x)).abs() <= 3
+            && (i64::from(point.y) - i64::from(start.y)).abs() <= 3
+        {
+            let state = self.state.clone();
+            let frozen = CaptureSession::new(state.borrow().session.frames().to_vec());
+            self.state.borrow_mut().busy = true;
+            let result = self.background.dispatch(async move {
+                let result = CaptureService::window(
+                    &frozen?,
+                    &target,
+                    &window_capture::NativeWindowAcquirer,
+                )?;
+                Frame::new(result.bounds, result.image.rgba.into())
+            });
+            let monitor = self.monitor;
+            cx.spawn(async move |_, cx| {
+                if let Ok(result) = result.recv().await {
+                    let mut capture = state.borrow_mut();
+                    capture.busy = false;
+                    if !capture.session.has_snapshot() {
+                        return;
+                    }
+                    match result {
+                        Ok(frame) => {
+                            capture.session.select_window_frame(frame);
+                            capture.owner = monitor;
+                            capture.hovered = None;
+                        }
+                        Err(error) => capture.message = Some(error.to_string()),
+                    }
+                    cx.update(|cx| cx.refresh_windows());
+                }
+            })
+            .detach();
+            cx.refresh_windows();
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
             state.session.drag_to(point);
@@ -260,7 +389,10 @@ impl Overlay {
                     .crop()
                     .and_then(|image| output::copy(&image, native::hwnd(window)?));
                 match result {
-                    Ok(()) => self.close(window, cx),
+                    Ok(()) => {
+                        self.notice("copied");
+                        self.close(window, cx);
+                    }
                     Err(error) => {
                         self.state.borrow_mut().message = Some(error.to_string());
                         cx.refresh_windows();
@@ -280,6 +412,9 @@ impl Overlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.borrow().busy {
+            return;
+        }
         let raster = self.state.borrow().session.crop();
         match raster {
             Ok(raster) => {
@@ -305,6 +440,9 @@ impl Overlay {
         let handles = {
             let mut state = self.state.borrow_mut();
             state.session.complete();
+            if let Some(events) = &state.options.events {
+                let _ = events.try_send(DesktopEvent::CaptureEnded);
+            }
             std::mem::take(&mut state.windows)
         };
         window.remove_window();
@@ -332,7 +470,24 @@ impl Overlay {
         let replace_prompt = Catalog::bundled()
             .text(self.locale, "replace_image")
             .to_owned();
+        let silent_directory = {
+            let state = self.state.borrow();
+            (state.options.mode == CaptureMode::Fullscreen
+                && state.options.preferences.fullscreen_output == FullscreenOutput::Save)
+                .then(|| {
+                    state
+                        .options
+                        .preferences
+                        .save_directory
+                        .clone()
+                        .unwrap_or_else(output::default_save_directory)
+                })
+        };
         let result = self.background.dispatch(async move {
+            if let Some(directory) = silent_directory {
+                output::save_silent(&image, &directory)?;
+                return Ok(true);
+            }
             output::choose_save_path(owner, &replace_prompt).and_then(|path| {
                 if let Some(path) = path {
                     output::save(&image, &path)?;
@@ -343,12 +498,24 @@ impl Overlay {
             })
         });
         let state = self.state.clone();
+        let locale = self.locale;
         cx.spawn(async move |_, cx| {
             if let Ok(result) = result.recv().await {
                 cx.update(|cx| {
                     state.borrow_mut().busy = false;
                     match result {
-                        Ok(true) => close_all(&state, cx),
+                        Ok(true) => {
+                            if state.borrow().options.mode == CaptureMode::Fullscreen
+                                && state.borrow().options.preferences.fullscreen_output
+                                    == FullscreenOutput::Save
+                                && let Some(events) = &state.borrow().options.events
+                            {
+                                let _ = events.try_send(DesktopEvent::Notice(
+                                    Catalog::bundled().text(locale, "saved").into(),
+                                ));
+                            }
+                            close_all(&state, cx)
+                        }
                         Ok(false) => {}
                         Err(error) => state.borrow_mut().message = Some(error.to_string()),
                     }
@@ -414,10 +581,42 @@ impl Render for Overlay {
                 v.recognize(vane_core::recognition::RecognitionMode::Qr, w, cx)
             }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => view.perform(CaptureAction::Cancel, window, cx),
-                    "enter" => view.perform(CaptureAction::Copy, window, cx),
-                    _ => {}
+                let modifiers = event.keystroke.modifiers;
+                let modifiers = vane_core::hotkeys::KeyModifiers {
+                    ctrl: modifiers.control,
+                    alt: modifiers.alt,
+                    shift: modifiers.shift,
+                    win: modifiers.platform,
+                };
+                let action = vane_core::hotkeys::ShortcutAction::LOCAL
+                    .into_iter()
+                    .find(|action| {
+                        vane_core::hotkeys::Shortcut::record(
+                            &event.keystroke.key,
+                            modifiers,
+                            *action,
+                        )
+                        .ok()
+                        .is_some_and(|key| {
+                            view.state
+                                .borrow()
+                                .options
+                                .preferences
+                                .binding(*action)
+                                .as_ref()
+                                == Some(&key)
+                        })
+                    });
+                if let Some(action) = action {
+                    use vane_core::hotkeys::ShortcutAction;
+                    let action = match action {
+                        ShortcutAction::Copy => CaptureAction::Copy,
+                        ShortcutAction::Save => CaptureAction::Save,
+                        ShortcutAction::Recognize => CaptureAction::Recognize,
+                        ShortcutAction::Edit => CaptureAction::Annotate,
+                        _ => CaptureAction::Cancel,
+                    };
+                    view.perform(action, window, cx);
                 }
             }))
             .child(
@@ -451,6 +650,32 @@ impl Render for Overlay {
                 .absolute()
                 .size_full(),
             );
+        if selection.is_none()
+            && let Some(target) = self.state.borrow().hovered.clone()
+        {
+            root = root.child(
+                self.rectangle(target.bounds, scale)
+                    .border_2()
+                    .border_color(rgb(0x29cc57)),
+            );
+            if let Some(bounds) = target.bounds.intersect(self.monitor) {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px((bounds.x - self.monitor.x) as f32 / scale))
+                        .top(px(
+                            ((bounds.y - self.monitor.y) as f32 / scale - 28.).max(4.)
+                        ))
+                        .rounded_full()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(0x002107))
+                        .text_color(rgb(0xffffff))
+                        .text_sm()
+                        .child(target.title),
+                );
+            }
+        }
         if let Some(rect) = selection {
             if let Some(clipped) = rect.intersect(self.monitor) {
                 for dim in [
@@ -528,7 +753,7 @@ impl Render for Overlay {
             } else {
                 root = root.child(div().absolute().size_full().bg(rgba(0x00000055)));
             }
-            if selected && owner == self.monitor {
+            if selected && owner == self.monitor && !self.state.borrow().feedback {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
                 let qr_label = self.text("decode_qr");
@@ -778,8 +1003,32 @@ mod tests {
 
     #[gpui::test]
     fn recognition_action_releases_the_frozen_capture(cx: &mut gpui::TestAppContext) {
+        assert_window_capture_recognition(cx, vane_core::recognition::RecognitionMode::Text);
+    }
+
+    #[gpui::test]
+    fn qr_action_hands_off_window_pixels_and_completes_capture(cx: &mut gpui::TestAppContext) {
+        assert_window_capture_recognition(cx, vane_core::recognition::RecognitionMode::Qr);
+    }
+
+    fn assert_window_capture_recognition(
+        cx: &mut gpui::TestAppContext,
+        mode: vane_core::recognition::RecognitionMode,
+    ) {
         cx.update(gpui_kit::init);
         let (state, monitor, image, background) = fixture();
+        let bounds = PhysicalRect::new(20, 20, 100, 80).unwrap();
+        let pixels = vane_core::ports::Raster {
+            width: 100,
+            height: 80,
+            rgba: [17, 34, 51, 255].repeat(100 * 80),
+        };
+        state
+            .borrow_mut()
+            .session
+            .select_window_frame(Frame::new(bounds, pixels.rgba.clone().into()).unwrap());
+        let (events, ended) = async_channel::unbounded();
+        state.borrow_mut().options.events = Some(events);
         let state_for_window = state.clone();
         let (_, cx) = cx.add_window_view(move |window, cx| {
             Overlay::new(
@@ -792,8 +1041,28 @@ mod tests {
                 cx,
             )
         });
-        cx.dispatch_action(ExtractText);
+        state.borrow_mut().busy = true;
+        match mode {
+            vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
+            vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+        }
+        assert!(state.borrow().session.has_snapshot());
+        assert!(ended.try_recv().is_err());
+        state.borrow_mut().busy = false;
+        match mode {
+            vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
+            vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+        }
+        cx.run_until_parked();
         assert!(!state.borrow().session.has_snapshot());
+        assert!(matches!(ended.try_recv(), Ok(DesktopEvent::CaptureEnded)));
+        let (actual_mode, actual_pixels) = cx
+            .cx
+            .update(|cx| crate::recognition::latest_input(cx))
+            .expect("real result window owns the captured image");
+        assert_eq!(actual_mode, mode);
+        assert_eq!((actual_pixels.width, actual_pixels.height), (100, 80));
+        assert_eq!(actual_pixels.rgba, pixels.rgba);
     }
 
     #[gpui::test]

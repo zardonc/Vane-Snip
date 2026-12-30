@@ -63,6 +63,9 @@ pub fn hide(window: &gpui::Window) {
         unsafe { ShowWindow(handle, SW_HIDE) };
     }
 }
+pub fn is_visible(window: &gpui::Window) -> bool {
+    hwnd(window).is_ok_and(|handle| unsafe { IsWindowVisible(handle) } != 0)
+}
 pub fn show(window: &gpui::Window) {
     if let Ok(handle) = hwnd(window) {
         unsafe {
@@ -110,9 +113,9 @@ pub fn position_overlay(window: &mut gpui::Window, bounds: PhysicalRect) -> anyh
     Ok(())
 }
 
-struct PhysicalCoordinates(DPI_AWARENESS_CONTEXT);
+pub(crate) struct PhysicalCoordinates(DPI_AWARENESS_CONTEXT);
 impl PhysicalCoordinates {
-    fn enter() -> anyhow::Result<Self> {
+    pub(crate) fn enter() -> anyhow::Result<Self> {
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         ensure!(!previous.is_null(), "Cannot enter physical-coordinate mode");

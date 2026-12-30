@@ -25,7 +25,9 @@ schema-1 preferences. No screenshot bytes enter SQLite.
   A legitimate entirely black window can also take this conservative fallback.
 - `CaptureSession::select_window_frame` installs window pixels for the same
   `crop()` used by Copy/Save/Edit/Recognize. A new region returns to the frozen
-  desktop; completion drops both buffers.
+  desktop; completion drops both buffers. Window selection adjustments stay
+  within the acquired pixel buffer, even if its bounds extend beyond the desktop.
+  The complete window selection stays fixed; a resized subset can move within it.
 - `SettingsService` owns `SettingsDatabase`. Construct it with
   `SettingsService::new(database)?`, then pass `settings` in `ShellServices`.
   `HotkeyRegistry` owns the native registration port. A replacement registers

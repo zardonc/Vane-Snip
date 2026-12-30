@@ -4,6 +4,63 @@ use vane_core::capture::{
 };
 
 #[test]
+fn acquired_window_drag_preserves_oversized_and_offscreen_buffer_bounds() {
+    for (x, y, width, height) in [
+        (-10, 0, 120, 80),
+        (0, -10, 80, 120),
+        (-10, -10, 120, 120),
+        (-50, -50, 80, 80),
+    ] {
+        let desktop = PhysicalRect::new(0, 0, 100, 100).unwrap();
+        let mut session = CaptureSession::new(vec![
+            Frame::new(desktop, [240, 0, 0, 255].repeat(100 * 100).into()).unwrap(),
+        ])
+        .unwrap();
+        let bounds = PhysicalRect::new(x, y, width, height).unwrap();
+        let pixels = [10, 20, 30, 255].repeat((width * height) as usize);
+        session.select_window_frame(Frame::new(bounds, pixels.clone().into()).unwrap());
+        session.begin_adjust(PhysicalPoint { x: 20, y: 20 }, 0);
+        session.drag_to(PhysicalPoint { x: 21, y: 21 });
+        session.finish_drag().unwrap();
+        assert_eq!(session.selection(), Some(bounds));
+        let crop = session.crop().unwrap();
+        assert_eq!((crop.width, crop.height), (width, height));
+        assert_eq!(crop.rgba, pixels);
+    }
+}
+
+#[test]
+fn acquired_window_resize_and_move_use_its_pixels_until_a_new_region() {
+    let desktop = PhysicalRect::new(0, 0, 100, 100).unwrap();
+    let mut session = CaptureSession::new(vec![
+        Frame::new(desktop, [240, 0, 0, 255].repeat(100 * 100).into()).unwrap(),
+    ])
+    .unwrap();
+    let bounds = PhysicalRect::new(-10, -10, 120, 120).unwrap();
+    session.select_window_frame(
+        Frame::new(bounds, [10, 20, 30, 255].repeat(120 * 120).into()).unwrap(),
+    );
+    session.begin_adjust(PhysicalPoint { x: 110, y: 110 }, 0);
+    session.drag_to(PhysicalPoint { x: 60, y: 60 });
+    session.finish_drag().unwrap();
+    session.begin_adjust(PhysicalPoint { x: 20, y: 20 }, 0);
+    session.drag_to(PhysicalPoint { x: 30, y: 30 });
+    session.finish_drag().unwrap();
+    assert_eq!(
+        session.selection(),
+        Some(PhysicalRect::new(0, 0, 70, 70).unwrap())
+    );
+    assert_eq!(
+        session.crop().unwrap().rgba,
+        [10, 20, 30, 255].repeat(70 * 70)
+    );
+    session.begin(PhysicalPoint { x: 5, y: 5 });
+    session.drag_to(PhysicalPoint { x: 10, y: 10 });
+    session.finish_drag().unwrap();
+    assert_eq!(session.crop().unwrap().rgba, [240, 0, 0, 255].repeat(5 * 5));
+}
+
+#[test]
 fn cross_monitor_crop_uses_physical_pixels_and_completion_releases_frozen_frames() {
     let left: Arc<[u8]> = vec![
         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,

@@ -254,17 +254,26 @@ impl CaptureSession {
         self.begin(p);
     }
     pub fn drag_to(&mut self, p: PhysicalPoint) {
-        let p = self.clamp(p);
+        // Adjustments stay inside the active pixel buffer, which may extend
+        // beyond the frozen desktop when a full window was acquired.
+        let bounds = self
+            .window_frame
+            .as_ref()
+            .map_or(self.bounds, |frame| frame.bounds);
+        let p = PhysicalPoint {
+            x: p.x.clamp(bounds.x, bounds.right()),
+            y: p.y.clamp(bounds.y, bounds.bottom()),
+        };
         let candidate = match self.drag {
             Some(Drag::Draw(start)) => PhysicalRect::from_points(start, p).ok(),
             Some(Drag::Move(start, rect)) => {
                 let x = (i64::from(rect.x) + i64::from(p.x) - i64::from(start.x)).clamp(
-                    i64::from(self.bounds.x),
-                    i64::from(self.bounds.right()) - i64::from(rect.width),
+                    i64::from(bounds.x),
+                    i64::from(bounds.right()) - i64::from(rect.width),
                 ) as i32;
                 let y = (i64::from(rect.y) + i64::from(p.y) - i64::from(start.y)).clamp(
-                    i64::from(self.bounds.y),
-                    i64::from(self.bounds.bottom()) - i64::from(rect.height),
+                    i64::from(bounds.y),
+                    i64::from(bounds.bottom()) - i64::from(rect.height),
                 ) as i32;
                 Some(PhysicalRect { x, y, ..rect })
             }

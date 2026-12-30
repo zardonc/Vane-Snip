@@ -120,6 +120,12 @@ Every window maintains Vane-Snip's strict **Anti-Button-Stacking** minimalism: s
 - Bookish Medium-weight serif page titles paired with clean geometric sans reading copy and zero uppercase eyebrows.
 - Purposeful pastel stages: Demonstration Sage (`#E7EEE2`) for local offline OCR and comparison tables, Reassurance Aqua (`#EAF7F6`) for MCP security and translated reading output, and Demonstration Peach (`#FFEDE0`) for remote AI and high-risk warnings.
 
+## UI control labeling
+
+应用界面中的按钮、选项等控件，如果可以用用户能够理解的图标表达其含义，应尽可能仅使用图标，不添加额外的可见界面文字。图标可以保留鼠标悬停提示，用于说明操作名称或含义。
+
+新增或修改界面时均遵循此原则；如果图标本身不足以清晰表达含义，则保留必要的文字标签。
+
 ## Colors
 
 White and oatmeal keep the workbench calm and breathable; Action Green powers primary conversion; soft pastel stages separate local offline, translation/privacy reassurance, and remote/high-risk zones cleanly.

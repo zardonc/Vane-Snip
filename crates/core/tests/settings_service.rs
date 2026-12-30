@@ -307,3 +307,74 @@ fn default_enter_copies_capture_and_recognition_has_a_distinct_binding() {
     assert_eq!(settings.binding(ShortcutAction::Copy), Some(enter.clone()));
     assert_ne!(settings.binding(ShortcutAction::Recognize), Some(enter));
 }
+
+#[test]
+fn restored_explicit_bindings_win_over_new_defaults() {
+    use vane_core::settings::ApplicationSettings;
+    for (action, key, modifiers, disabled) in [
+        (
+            ShortcutAction::Cancel,
+            "Enter",
+            KeyModifiers::default(),
+            Some(ShortcutAction::Recognize),
+        ),
+        (
+            ShortcutAction::Edit,
+            "Enter",
+            KeyModifiers::default(),
+            Some(ShortcutAction::Recognize),
+        ),
+        (
+            ShortcutAction::Copy,
+            "R",
+            KeyModifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            None,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let database = SettingsDatabase::open(root.path()).unwrap();
+        let mut saved = ApplicationSettings::default();
+        let key = Shortcut::record(key, modifiers, action).unwrap();
+        saved.set_binding(action, Some(key.clone()));
+        if let Some(disabled) = disabled {
+            saved.set_binding(disabled, None);
+        }
+        database.save_application(&saved).unwrap();
+        drop(database);
+        let mut settings =
+            SettingsService::new(SettingsDatabase::open(root.path()).unwrap()).unwrap();
+        assert_eq!(settings.current().bindings, saved.bindings);
+        // Overlay dispatch uses this same order and effective binding lookup.
+        let matches: Vec<_> = ShortcutAction::LOCAL
+            .into_iter()
+            .filter(|candidate| settings.current().binding(*candidate).as_ref() == Some(&key))
+            .collect();
+        assert_eq!(matches, vec![action]);
+        assert_eq!(
+            settings.current().binding(ShortcutAction::Save),
+            ShortcutAction::Save.default_binding()
+        );
+        settings
+            .change_binding(&mut HotkeyRegistry::new(SystemKeys), action, None)
+            .unwrap();
+        let fallback = if action == ShortcutAction::Copy {
+            ShortcutAction::Recognize
+        } else {
+            ShortcutAction::Copy
+        };
+        assert_eq!(settings.current().binding(fallback), Some(key));
+        assert_eq!(settings.current().binding(action), None);
+    }
+    let mut settings = ApplicationSettings::default();
+    settings.set_binding(
+        ShortcutAction::Region,
+        ShortcutAction::Recognize.default_binding(),
+    );
+    assert_eq!(
+        settings.binding(ShortcutAction::Recognize),
+        ShortcutAction::Recognize.default_binding()
+    );
+}

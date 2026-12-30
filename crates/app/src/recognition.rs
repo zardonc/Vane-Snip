@@ -28,11 +28,33 @@ type Input = (Raster, RecognitionMode, Rc<Background>, Locale);
 struct Registry {
     windows: Vec<(AnyWindowHandle, WeakEntity<ResultWindow>)>,
     opening: bool,
-    waiting: Option<Input>,
+    waiting: Option<(u64, Input)>,
 }
 #[derive(Clone, Default)]
 struct RecognitionWindows(Rc<RefCell<Registry>>);
 impl Global for RecognitionWindows {}
+
+#[derive(Default)]
+struct InputIntent(u64);
+impl Global for InputIntent {}
+
+/// Reserve identity before acquisition, or when a capture/editor submits pixels.
+pub(crate) fn begin_input(cx: &mut App) -> u64 {
+    if !cx.has_global::<InputIntent>() {
+        cx.set_global(InputIntent::default());
+    }
+    let intent = cx.global_mut::<InputIntent>();
+    intent.0 = intent.0.checked_add(1).expect("Input request overflow");
+    let request = intent.0;
+    if cx.has_global::<RecognitionWindows>() {
+        cx.global::<RecognitionWindows>().0.borrow_mut().waiting = None;
+    }
+    request
+}
+
+pub(crate) fn is_current_input(request: u64, cx: &App) -> bool {
+    cx.has_global::<InputIntent>() && cx.global::<InputIntent>().0 == request
+}
 
 #[cfg(test)]
 pub(crate) fn latest_input(cx: &App) -> Option<(RecognitionMode, Arc<Raster>)> {
@@ -52,6 +74,22 @@ pub fn recognize(
     locale: Locale,
     cx: &mut App,
 ) -> Task<anyhow::Result<()>> {
+    let request = begin_input(cx);
+    recognize_input(request, raster, mode, background, locale, cx)
+}
+
+/// Submit an acquired image without making an obsolete acquisition current again.
+pub(crate) fn recognize_input(
+    request: u64,
+    raster: Raster,
+    mode: RecognitionMode,
+    background: Rc<Background>,
+    locale: Locale,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    if !is_current_input(request, cx) {
+        return Task::ready(Ok(()));
+    }
     if !cx.has_global::<RecognitionWindows>() {
         cx.set_global(RecognitionWindows::default());
     }
@@ -76,7 +114,7 @@ pub fn recognize(
             }
         }
         if state.opening {
-            state.waiting = Some((raster, mode, background, locale));
+            state.waiting = Some((request, (raster, mode, background, locale)));
             return Task::ready(Ok(()));
         }
         state.opening = true;
@@ -102,17 +140,25 @@ pub fn recognize(
         registry.borrow_mut().opening = false;
         match result {
             Ok((handle, view)) => {
+                let waiting = registry.borrow_mut().waiting.take();
+                let current = cx.update(|cx| is_current_input(request, cx));
+                if let Some((ticket, (raster, mode, background, locale))) = waiting {
+                    if cx.update(|cx| is_current_input(ticket, cx)) {
+                        view.update(cx, |view, cx| {
+                            view.replace(raster, mode, background, locale, cx)
+                        });
+                    } else {
+                        handle.update(cx, |_, window, _| window.remove_window())?;
+                        return Ok(());
+                    }
+                } else if !current {
+                    handle.update(cx, |_, window, _| window.remove_window())?;
+                    return Ok(());
+                }
                 registry
                     .borrow_mut()
                     .windows
                     .push((handle, view.downgrade()));
-                if let Some((raster, mode, background, locale)) =
-                    registry.borrow_mut().waiting.take()
-                {
-                    view.update(cx, |view, cx| {
-                        view.replace(raster, mode, background, locale, cx)
-                    });
-                }
                 Ok(())
             }
             Err(error) => {
@@ -202,6 +248,7 @@ impl ResultWindow {
             .detach();
         window.focus(&focus, cx);
         window.on_window_should_close(cx, move |_, cx| {
+            begin_input(cx);
             if let Some(view) = weak.upgrade() {
                 view.update(cx, |view, _| view.close());
             }
@@ -257,6 +304,7 @@ impl ResultWindow {
         }
     }
     fn rerun(&mut self, mode: RecognitionMode, cx: &mut Context<Self>) {
+        begin_input(cx);
         self.mode = mode;
         match self.manager.rerun(mode) {
             Ok(request) => self.submit(request, cx),
@@ -537,6 +585,75 @@ mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt;
     use std::future::Future;
+    #[gpui::test]
+    fn superseded_window_open_drops_old_input(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let background = Rc::new(Background::new().unwrap());
+        let pending = cx.update(|cx| {
+            recognize(
+                raster(10),
+                RecognitionMode::Qr,
+                background.clone(),
+                Locale::English,
+                cx,
+            )
+        });
+        let request = cx.update(begin_input);
+        finish(pending, cx).unwrap();
+        assert!(cx.windows().is_empty());
+        finish(
+            cx.update(|cx| {
+                recognize_input(
+                    request,
+                    raster(200),
+                    RecognitionMode::Qr,
+                    background,
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(cx.read(|cx| latest_input(cx).unwrap().1.rgba[0]), 200);
+    }
+    #[gpui::test]
+    fn queued_window_open_keeps_only_latest_request(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let background = Rc::new(Background::new().unwrap());
+        let pending = cx.update(|cx| {
+            recognize(
+                raster(10),
+                RecognitionMode::Qr,
+                background.clone(),
+                Locale::English,
+                cx,
+            )
+        });
+        let replaced = cx.update(|cx| {
+            recognize(
+                raster(100),
+                RecognitionMode::Qr,
+                background.clone(),
+                Locale::English,
+                cx,
+            )
+        });
+        let latest = cx.update(|cx| {
+            recognize(
+                raster(200),
+                RecognitionMode::Qr,
+                background,
+                Locale::English,
+                cx,
+            )
+        });
+        finish(pending, cx).unwrap();
+        finish(replaced, cx).unwrap();
+        finish(latest, cx).unwrap();
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(cx.read(|cx| latest_input(cx).unwrap().1.rgba[0]), 200);
+    }
     #[gpui::test]
     fn independent_results_track_forced_and_system_theme_changes(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);

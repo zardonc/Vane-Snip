@@ -1,5 +1,36 @@
 # PR #13 review repairs (#3, #4, #5)
 
+## Follow-up to the review at `b67037a`
+
+The later independent review closed six of the original seven findings and
+reopened the decode race for cross-entry inputs. It also identified an upgrade
+conflict between new defaults and existing explicit bindings. The earlier
+focused rechecks below did not cover those two sequences.
+
+| Finding | Repair | Regression evidence |
+| --- | --- | --- |
+| Cross-entry decode race | Recognition owns global input identity. Shell reserves it before acquisition and preserves it when submitting pixels; capture/editor submission, result close and mode rerun invalidate older inputs. Window-open callbacks and queued replacements also check identity. | Real Shell receiver completion after newer submission retains B; obsolete decode errors are ignored. Acquisition begun after B is invalidated by actual close and mode-action callbacks. Window creation tests cover supersession and multiple queued replacements. |
+| Defaults shadow saved keys | Effective binding lookup preserves explicit custom/disabled bindings and suppresses a fallback occupied by an explicit key in the same global/local scope. Saved settings are not rewritten. | Real SQLite close/reopen with Cancel/Edit=Enter and Recognize disabled, and Copy=Ctrl+R, gives exactly one matching local action in overlay dispatch order. Clearing the explicit binding releases the fallback; global keys do not suppress local defaults. |
+
+Both reported sequences failed permanent regressions on `b67037a` before the
+repair. Raw failures are retained as `cross-entry-red.stdout.log` and
+`compatibility-red.log` in `target/implementation-evidence`.
+
+Final follow-up validation passed on December 30, 2026: `scripts/verify.ps1`
+completed formatting, locked workspace/all-target checking, Clippy with warnings
+denied, the 559-package SPDX guard, 111 tests (49 application, 61 core, 1 license
+guard; zero ignored), and doctests. All four native smokes passed on the same
+source: editor, Settings/capture, Windows OCR and independent result window.
+Documentation-only updates followed those checks. Commands, complete logs and
+parent source review are retained in `target/implementation-evidence`.
+
+Two fresh focused independent recheck attempts failed before producing any
+review because the inherited provider returned `429 Too Many Requests` and
+exhausted retries. They are incomplete, not approval. Parent-run regressions,
+full checks, native smokes and caller inspection provide the current validation;
+independent post-fix confirmation remains outstanding. Hardware and interactive
+acceptance gates below also remain outstanding.
+
 ## December 30 review at `1bf4c24`
 
 The seven findings supplied against `main@69ebe967` are repaired as follows.

@@ -23,7 +23,10 @@ come exclusively from the frozen snapshot.
 
 Enter, double-clicking a selection and Copy publish both an alpha-aware DIBV5
 and a 24-bit legacy DIB. The default recognition shortcut is Ctrl+R; custom
-persisted shortcut bindings remain unchanged. Save offers PNG / JPEG / WebP. PNG and WebP preserve
+persisted shortcut bindings remain unchanged. Explicit bindings take precedence
+over fallback defaults within the same global/local scope: a new default that
+collides with a saved binding is inactive until the saved key is cleared or
+changed. Save offers PNG / JPEG / WebP. PNG and WebP preserve
 RGBA; JPEG composites transparent pixels against white. Saving first writes
 a temporary encoded file beside the selected destination, then replaces it
 atomically. Escape, right-click and × cancel; successful copy/save also close

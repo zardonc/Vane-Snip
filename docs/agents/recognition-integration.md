@@ -11,9 +11,15 @@ window; pinned windows retain their own image until close. A queued startup
 request retains only the latest replacement. Window creation failures return
 an error and drop queued images. The main image hub displays input failures;
 capture handoff releases frozen overlays and logs a failed native window open.
-Shell assigns an input request number before opening the image chooser or
-reading the clipboard. Clipboard and decode completions must still own the
-current number before opening or replacing a result or displaying an error.
+`recognition::begin_input` reserves a global input request before Shell opens
+the image chooser or reads the clipboard. Shell checks that identity before
+displaying acquisition errors and submits pixels using `recognize_input` with
+the original identity. It must not call `recognize` after delayed acquisition,
+which would give obsolete pixels a new request number.
+The public `recognize` entry reserves a new identity for capture/editor inputs.
+Result close and mode rerun also invalidate pending acquisition. Clipboard,
+decode and asynchronous window-open completions reject obsolete identities;
+the startup queue retains only the newest current replacement.
 Recognition failures are displayed in the result window. Mode changes cancel
 the previous request and rerun against the same image.
 

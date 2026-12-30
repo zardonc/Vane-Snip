@@ -30,11 +30,19 @@ pub struct ApplicationSettings {
 }
 impl ApplicationSettings {
     pub fn binding(&self, action: ShortcutAction) -> Option<Shortcut> {
-        self.bindings
-            .iter()
-            .find(|b| b.action == action)
-            .map(|b| b.shortcut.clone())
-            .unwrap_or_else(|| action.default_binding())
+        if let Some(binding) = self.bindings.iter().find(|b| b.action == action) {
+            return binding.shortcut.clone();
+        }
+        let default = action.default_binding()?;
+        // A changed fallback must never steal an explicitly saved binding.
+        // Global registrations and local overlay actions are separate scopes.
+        if self.bindings.iter().any(|binding| {
+            binding.action.is_global() == action.is_global()
+                && binding.shortcut.as_ref() == Some(&default)
+        }) {
+            return None;
+        }
+        Some(default)
     }
     pub fn set_binding(&mut self, action: ShortcutAction, shortcut: Option<Shortcut>) {
         self.bindings.retain(|binding| binding.action != action);

@@ -794,7 +794,7 @@ pub fn smoke(background: Rc<Background>, locale: Locale, cx: &mut App) -> Task<a
         anyhow::ensure!(capture.rgba.as_chunks::<4>().0.iter().take(capture.width as usize*(52.*scale).ceil() as usize).any(|p|p[0].abs_diff(41)<=2&&p[1].abs_diff(204)<=2&&p[2].abs_diff(87)<=2),"Native editor header primary capsule did not paint action green");
         let frame_bounds = vane_core::capture::PhysicalRect::new(0, 0, 600, 400)?;
         let frame = vane_core::capture::Frame::new(frame_bounds, [17,101,231,255].repeat(600*400).into())?;
-        let overlays = cx.update(|cx| crate::overlay::launch(vec![frame],background.clone(),locale,cx)).await?;
+        let overlays = cx.update(|cx| crate::overlay::launch_with_options(vec![frame],background.clone(),locale,crate::overlay::CaptureOptions::default(),cx)).await?;
         cx.update(|cx| {overlays.borrow_mut().session.select(frame_bounds)?;cx.refresh_windows();Ok::<_,anyhow::Error>(())})?;
         cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
         let overlay_handle=overlays.borrow().windows[0];

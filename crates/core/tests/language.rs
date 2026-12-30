@@ -1,6 +1,28 @@
 use vane_core::i18n::{Catalog, Locale, LocalePreference};
 
 #[test]
+fn image_output_feedback_uses_the_active_language() {
+    use vane_core::feedback::Feedback;
+    let catalog = Catalog::bundled();
+    for (feedback, chinese, english) in [
+        (
+            Feedback::ClipboardBusy,
+            "剪贴板正被占用，请重试。",
+            "Clipboard is currently in use; try again.",
+        ),
+        (
+            Feedback::UnsupportedImageExtension,
+            "请选择 PNG、JPEG 或 WebP 文件名。",
+            "Choose a PNG, JPEG or WebP filename.",
+        ),
+    ] {
+        let error = anyhow::Error::new(feedback);
+        assert_eq!(catalog.error(Locale::Chinese, &error), chinese);
+        assert_eq!(catalog.error(Locale::English, &error), english);
+    }
+}
+
+#[test]
 fn locale_follows_chinese_system_tags_and_missing_keys_fall_back_to_english() {
     assert_eq!(
         LocalePreference::System.resolve("zh-Hans-CN"),

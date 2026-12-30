@@ -41,6 +41,10 @@ impl Catalog {
             Some(Feedback::AbsoluteSaveDirectory) => {
                 self.text(locale, "error_absolute_directory").into()
             }
+            Some(Feedback::ClipboardBusy) => self.text(locale, "error_clipboard_busy").into(),
+            Some(Feedback::UnsupportedImageExtension) => {
+                self.text(locale, "error_image_extension").into()
+            }
             Some(Feedback::DuplicateKey { key, action }) => {
                 use crate::hotkeys::ShortcutAction::*;
                 let action_key = match action {

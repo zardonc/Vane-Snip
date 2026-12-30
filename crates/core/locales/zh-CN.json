@@ -37,6 +37,8 @@
   "error_supported_key": "请按下一个支持的按键；不能只使用修饰键。",
   "error_global_modifiers": "全局快捷键需要 Ctrl、Alt 或 Win，PrintScreen 和 F1–F12 除外。",
   "error_absolute_directory": "请选择绝对路径的保存目录。",
+  "error_clipboard_busy": "剪贴板正被占用，请重试。",
+  "error_image_extension": "请选择 PNG、JPEG 或 WebP 文件名。",
   "error_duplicate_key": "{key} 已分配给“{action}”。",
   "error_unavailable_key": "无法注册 {key}，Windows 或其他应用可能正在使用此快捷键。",
   "error_details": "系统详情", "image_filter": "图片",

@@ -14,6 +14,7 @@ impl Editor {
     ) {
         if let Some(edit) = self.editing.as_mut() {
             edit.buffer.replace(range, text, marked, selection);
+            edit.anchor = None;
             if let Some(node) = self.document.scene.node_mut(edit.id) {
                 node.text = edit.buffer.text.clone();
             }
@@ -62,22 +63,35 @@ impl Editor {
                 true
             }
             "left" | "right" | "home" | "end" => {
+                let anchor = if shift {
+                    *edit.anchor.get_or_insert(selected.start)
+                } else {
+                    edit.anchor = None;
+                    selected.start
+                };
+                let active = if shift && anchor == selected.end {
+                    selected.start
+                } else {
+                    selected.end
+                };
                 let pos = match key {
-                    "left" => text[..selected.end]
+                    "left" if !shift && !selected.is_empty() => selected.start,
+                    "right" if !shift && !selected.is_empty() => selected.end,
+                    "left" => text[..active]
                         .char_indices()
                         .last()
                         .map(|(i, _)| i)
                         .unwrap_or(0),
-                    "right" => text[selected.end..]
+                    "right" => text[active..]
                         .chars()
                         .next()
-                        .map(|c| selected.end + c.len_utf8())
-                        .unwrap_or(selected.end),
+                        .map(|c| active + c.len_utf8())
+                        .unwrap_or(active),
                     "home" => 0,
                     _ => text.len(),
                 };
                 edit.buffer.selection = if shift {
-                    selected.start.min(pos)..selected.end.max(pos)
+                    anchor.min(pos)..anchor.max(pos)
                 } else {
                     pos..pos
                 };
@@ -135,7 +149,9 @@ impl EntityInputHandler for Editor {
         let buffer = &self.editing.as_ref()?.buffer;
         Some(UTF16Selection {
             range: buffer.to_utf16(buffer.selection.clone()),
-            reversed: false,
+            reversed: self.editing.as_ref().is_some_and(|edit| {
+                edit.anchor == Some(buffer.selection.end) && !buffer.selection.is_empty()
+            }),
         })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -208,6 +224,7 @@ impl EntityInputHandler for Editor {
     ) {
         if let Some(edit) = self.editing.as_mut() {
             edit.buffer.selection = edit.buffer.from_utf16(range);
+            edit.anchor = None;
         }
         window.notify_text_selection_changed(&self.focus);
         cx.notify();

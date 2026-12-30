@@ -199,6 +199,7 @@ pub(super) struct TextEditing {
     pub id: u64,
     pub before: EditorScene,
     pub buffer: vane_core::editor::TextBuffer,
+    pub anchor: Option<usize>,
 }
 #[derive(Clone, Copy)]
 enum ExportAction {
@@ -456,6 +457,7 @@ impl Editor {
                 .unwrap_or(0);
             if let Some(edit) = self.editing.as_mut() {
                 edit.buffer.selection = byte..byte;
+                edit.anchor = None;
             }
             window.notify_text_selection_changed(&self.focus);
             cx.notify();
@@ -512,6 +514,7 @@ impl Editor {
                 id,
                 before,
                 buffer: vane_core::editor::TextBuffer::default(),
+                anchor: None,
             });
             window.notify_text_input_changed(&self.focus);
             self.changed(cx);
@@ -582,6 +585,7 @@ impl Editor {
             id,
             before: self.document.scene.clone(),
             buffer: vane_core::editor::TextBuffer::new(node.text.clone()),
+            anchor: None,
         });
         window.notify_text_input_changed(&self.focus);
         self.changed(cx);
@@ -708,7 +712,7 @@ impl Editor {
                         }
                     }
                     Ok(Ok(None)) => {}
-                    Ok(Err(error)) => view.error = Some(error.to_string()),
+                    Ok(Err(error)) => view.error = Some(view.catalog.error(view.locale, &error)),
                     Err(error) => view.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -1254,13 +1258,40 @@ impl Render for Editor {
                             );
                             let view = view.read(cx);
                             if let Some(edit) = &view.editing {
-                                let pos = view.caret(edit.buffer.selection.end);
+                                let selection = &edit.buffer.selection;
+                                let active = if edit.anchor == Some(selection.end) {
+                                    selection.start
+                                } else {
+                                    selection.end
+                                };
+                                let pos = view.caret(active);
                                 let h = view
                                     .document
                                     .scene
                                     .node(edit.id)
                                     .map(|n| n.style.font_size * 1.25)
                                     .unwrap_or(24.);
+                                for (byte, ch) in edit.buffer.text.char_indices() {
+                                    if byte < selection.start || byte >= selection.end || ch == '\n'
+                                    {
+                                        continue;
+                                    }
+                                    let start = view.caret(byte);
+                                    let end = view.caret(byte + ch.len_utf8());
+                                    if (start.y - end.y).abs() < 1.0 && end.x > start.x {
+                                        window.paint_quad(gpui::fill(
+                                            Bounds::new(
+                                                bounds.origin
+                                                    + point(px(start.x * zoom), px(start.y * zoom)),
+                                                gpui::size(
+                                                    px((end.x - start.x) * zoom),
+                                                    px(h * zoom),
+                                                ),
+                                            ),
+                                            gpui::rgba(0x4788ff55),
+                                        ));
+                                    }
+                                }
                                 window.paint_quad(gpui::fill(
                                     Bounds::new(
                                         bounds.origin + point(px(pos.x * zoom), px(pos.y * zoom)),
@@ -1534,6 +1565,7 @@ impl Render for Editor {
             .on_action(cx.listener(|v, _: &TextSelectAll, w, cx| {
                 if let Some(edit) = v.editing.as_mut() {
                     edit.buffer.selection = 0..edit.buffer.text.len();
+                    edit.anchor = Some(0);
                     w.notify_text_selection_changed(&v.focus);
                     cx.notify();
                 }
@@ -1713,6 +1745,26 @@ mod tests {
         cx.update(|w, cx| w.click("editor-zoom", cx));
         cx.simulate_keystrokes("home enter");
         view.read_with(cx, |v, _| assert!(v.zoom_adjust < 1.));
+    }
+    #[gpui::test]
+    fn text_selection_expands_shrinks_and_replaces(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("shift-left shift-left");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 1..3)
+        });
+        cx.simulate_keystrokes("shift-right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 2..3)
+        });
+        cx.simulate_input("x");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "abx")
+        });
     }
     #[gpui::test]
     fn multiline_text_can_move_reopen_and_caret_click_on_its_second_line(

@@ -287,9 +287,7 @@ pub fn render_with_actions(
                     } else {
                         std::path::PathBuf::from(value.as_str())
                     };
-                    if let Err(error) = v.settings.save_directory(directory) {
-                        v.error = Some(v.catalog_error(&error));
-                    }
+                    v.directory_error = v.settings.save_directory(directory).err();
                     cx.notify();
                 });
             },
@@ -485,6 +483,12 @@ pub fn render_with_actions(
         .when_some(view.error.clone(), |root, error| {
             root.child(div().px_6().py_2().bg(rgb(p.peach)).child(error))
         })
+        .when_some(
+            view.directory_error
+                .as_ref()
+                .map(|error| view.catalog_error(error)),
+            |root, error| root.child(div().px_6().py_2().bg(rgb(p.peach)).child(error)),
+        )
         .child(
             div().flex_1().relative().child(settings).child(
                 div()
@@ -569,7 +573,11 @@ mod tests {
             cx.simulate_input("r");
             cx.run_until_parked();
             assert_eq!(
-                cx.update(|_, cx| view.read(cx).error.clone()),
+                cx.update(|_, cx| view
+                    .read(cx)
+                    .directory_error
+                    .as_ref()
+                    .map(|error| view.read(cx).catalog_error(error))),
                 Some(
                     Catalog::bundled()
                         .text(language.resolve("en"), "error_absolute_directory")
@@ -590,6 +598,26 @@ mod tests {
                 .clone(),
                 Some(directory)
             );
+            let other = match language {
+                LocalePreference::Chinese => LocalePreference::English,
+                _ => LocalePreference::Chinese,
+            };
+            cx.update(|_, cx| view.update(cx, |view, cx| view.set_language(other, cx)));
+            assert_eq!(
+                cx.update(|_, cx| view
+                    .read(cx)
+                    .directory_error
+                    .as_ref()
+                    .map(|error| view.read(cx).catalog_error(error))),
+                Some(
+                    Catalog::bundled()
+                        .text(other.resolve("en"), "error_absolute_directory")
+                        .into()
+                )
+            );
+            cx.simulate_input("x");
+            cx.run_until_parked();
+            assert!(cx.update(|_, cx| view.read(cx).directory_error.is_none()));
             cx.update(|window, _| window.remove_window());
             drop(view);
         }

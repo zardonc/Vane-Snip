@@ -40,6 +40,8 @@
   "error_supported_key": "Press one supported key; modifier-only shortcuts are invalid.",
   "error_global_modifiers": "Global shortcuts require Ctrl, Alt or Win, except PrintScreen and F1–F12.",
   "error_absolute_directory": "Choose an absolute save folder.",
+  "error_clipboard_busy": "Clipboard is currently in use; try again.",
+  "error_image_extension": "Choose a PNG, JPEG or WebP filename.",
   "error_duplicate_key": "{key} is already assigned to {action}.",
   "error_unavailable_key": "{key} could not be registered. Windows or another application may be using it.",
   "error_details": "System details", "image_filter": "Images",

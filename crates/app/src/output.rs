@@ -58,7 +58,7 @@ pub fn copy(raster: &Raster, owner: HWND) -> anyhow::Result<()> {
     let dib = Memory::from_bytes(&dib)?;
     ensure!(
         unsafe { OpenClipboard(owner) } != 0,
-        "Clipboard is currently in use; try again"
+        vane_core::feedback::Feedback::ClipboardBusy
     );
     let _clipboard = Clipboard;
     ensure!(unsafe { EmptyClipboard() } != 0, "Cannot clear clipboard");
@@ -122,12 +122,13 @@ pub fn choose_save_path(owner: usize, replace_prompt: &str) -> anyhow::Result<Op
     }
     ensure!(
         ImageFileFormat::from_path(&path).is_some(),
-        "Choose a PNG, JPEG or WebP filename"
+        vane_core::feedback::Feedback::UnsupportedImageExtension
     );
     Ok(Some(path))
 }
 pub fn save(raster: &Raster, path: &std::path::Path) -> anyhow::Result<()> {
-    let format = ImageFileFormat::from_path(path).context("Unsupported image file extension")?;
+    let format = ImageFileFormat::from_path(path)
+        .ok_or(vane_core::feedback::Feedback::UnsupportedImageExtension)?;
     let bytes = encode(raster, format)?;
     use std::io::Write;
     let parent = path.parent().context("Save path has no parent")?;

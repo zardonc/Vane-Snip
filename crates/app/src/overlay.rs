@@ -408,7 +408,8 @@ impl Overlay {
                         self.close(window, cx);
                     }
                     Err(error) => {
-                        self.state.borrow_mut().message = Some(error.to_string());
+                        self.state.borrow_mut().message =
+                            Some(Catalog::bundled().error(self.locale, &error));
                         cx.refresh_windows();
                     }
                 }
@@ -524,7 +525,10 @@ impl Overlay {
                             close_all(&state, cx)
                         }
                         Ok(false) => {}
-                        Err(error) => state.borrow_mut().message = Some(error.to_string()),
+                        Err(error) => {
+                            state.borrow_mut().message =
+                                Some(Catalog::bundled().error(locale, &error))
+                        }
                     }
                     cx.refresh_windows();
                 });

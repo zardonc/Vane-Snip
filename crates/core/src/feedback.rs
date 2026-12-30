@@ -8,6 +8,8 @@ pub enum Feedback {
     DuplicateKey { key: String, action: ShortcutAction },
     UnavailableKey { key: String, details: String },
     AbsoluteSaveDirectory,
+    ClipboardBusy,
+    UnsupportedImageExtension,
 }
 impl std::fmt::Display for Feedback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -32,6 +32,14 @@ composition; all editor shortcuts use the local ImageEditor/TextEditing KeyConte
 System font discovery and cosmic-text shaping provide multilingual fallback and
 color emoji in the same raster used for preview and export.
 
+Arrow keys visit grapheme boundaries in visual order, including positions inside
+ligatures. Shift navigation and mouse dragging retain the selected logical
+fragments across mixed left-to-right/right-to-left runs. Highlighting, text copy,
+typing, paste and deletion consume those same fragments. The Windows input API
+accepts a single UTF-16 range, so the adapter projects the selection's enclosing
+range and preserves its fragments when Windows echoes that range back for input
+or composition; an explicit different range starts a new logical selection.
+
 ## Public integration boundaries
 
 - `editor::launch(Raster, Rc<Background>, Locale, &mut App)` returns a GPUI task.

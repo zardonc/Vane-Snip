@@ -201,6 +201,32 @@ pub(super) struct TextEditing {
     pub buffer: vane_core::editor::TextBuffer,
     pub anchor: Option<usize>,
     pub caret_affinity: Option<(usize, Point)>,
+    pub visual_selection: Option<VisualSelection>,
+}
+pub(super) struct VisualSelection {
+    pub anchor: (usize, Point),
+    pub active: (usize, Point),
+    pub ranges: Vec<std::ops::Range<usize>>,
+}
+impl TextEditing {
+    pub(super) fn selected_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.visual_selection
+            .as_ref()
+            .map(|s| s.ranges.clone())
+            .unwrap_or_else(|| vec![self.buffer.selection.clone()])
+    }
+    pub(super) fn active_index(&self) -> usize {
+        self.visual_selection
+            .as_ref()
+            .map(|s| s.active.0)
+            .unwrap_or_else(|| {
+                if self.anchor == Some(self.buffer.selection.end) {
+                    self.buffer.selection.start
+                } else {
+                    self.buffer.selection.end
+                }
+            })
+    }
 }
 #[derive(Clone, Copy)]
 enum ExportAction {
@@ -223,7 +249,7 @@ pub struct Editor {
     tool: Tool,
     styles: [Style; 6],
     drag: Option<Drag>,
-    text_drag: Option<usize>,
+    text_drag: Option<(usize, Point)>,
     pub(super) stage: Bounds<gpui::Pixels>,
     pub(super) zoom: f32,
     zoom_adjust: f32,
@@ -457,8 +483,9 @@ impl Editor {
                 edit.buffer.selection = byte..byte;
                 edit.anchor = None;
                 edit.caret_affinity = Some((byte, position));
+                edit.visual_selection = None;
             }
-            self.text_drag = Some(byte);
+            self.text_drag = Some((byte, position));
             native::capture_mouse(window);
             window.notify_text_selection_changed(&self.focus);
             cx.notify();
@@ -517,6 +544,7 @@ impl Editor {
                 buffer: vane_core::editor::TextBuffer::default(),
                 anchor: None,
                 caret_affinity: None,
+                visual_selection: None,
             });
             window.notify_text_input_changed(&self.focus);
             self.changed(cx);
@@ -533,14 +561,10 @@ impl Editor {
     fn moved(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.physical(event.position);
         if let Some(anchor) = self.text_drag {
-            let (byte, position) = self.text_hit(p).unwrap_or((anchor, p));
-            if let Some(edit) = self.editing.as_mut() {
-                edit.buffer.selection = anchor.min(byte)..anchor.max(byte);
-                edit.anchor = Some(anchor);
-                edit.caret_affinity = Some((byte, position));
-                window.notify_text_selection_changed(&self.focus);
-                cx.notify();
-            }
+            let active = self.text_hit(p).unwrap_or(anchor);
+            self.select_visual(anchor, active);
+            window.notify_text_selection_changed(&self.focus);
+            cx.notify();
             return;
         }
         let Some(drag) = &self.drag else {
@@ -603,6 +627,7 @@ impl Editor {
             buffer: vane_core::editor::TextBuffer::new(node.text.clone()),
             anchor: None,
             caret_affinity: None,
+            visual_selection: None,
         });
         window.notify_text_input_changed(&self.focus);
         self.changed(cx);
@@ -1281,12 +1306,7 @@ impl Render for Editor {
                             );
                             let view = view.read(cx);
                             if let Some(edit) = &view.editing {
-                                let selection = &edit.buffer.selection;
-                                let active = if edit.anchor == Some(selection.end) {
-                                    selection.start
-                                } else {
-                                    selection.end
-                                };
+                                let active = edit.active_index();
                                 let pos = view.active_caret(active);
                                 let h = view
                                     .document
@@ -1295,7 +1315,11 @@ impl Render for Editor {
                                     .map(|n| n.style.font_size * 1.25)
                                     .unwrap_or(24.);
                                 if let Some(node) = view.document.scene.node(edit.id) {
-                                    for rect in node.text_selection(selection.clone()) {
+                                    for rect in edit
+                                        .selected_ranges()
+                                        .into_iter()
+                                        .flat_map(|range| node.text_selection(range))
+                                    {
                                         window.paint_quad(gpui::fill(
                                             Bounds::new(
                                                 bounds.origin
@@ -1584,6 +1608,7 @@ impl Render for Editor {
                     edit.buffer.selection = 0..edit.buffer.text.len();
                     edit.anchor = Some(0);
                     edit.caret_affinity = None;
+                    edit.visual_selection = None;
                     w.notify_text_selection_changed(&v.focus);
                     cx.notify();
                 }
@@ -1591,7 +1616,10 @@ impl Render for Editor {
             .on_action(cx.listener(|v, _: &TextCopy, _, cx| {
                 if let Some(edit) = &v.editing {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                        edit.buffer.text[edit.buffer.selection.clone()].to_owned(),
+                        edit.selected_ranges()
+                            .iter()
+                            .map(|range| &edit.buffer.text[range.clone()])
+                            .collect::<String>(),
                     ));
                 }
             }))
@@ -1642,8 +1670,13 @@ mod tests {
             let mut r = Editors::default();
             r.lifecycle.open();
             cx.set_global(r);
-            // Direct window construction needs the same Escape action installed by launch.
-            cx.bind_keys([KeyBinding::new("escape", FinishText, Some("TextEditing"))]);
+            // Direct window construction needs the text actions installed by launch.
+            cx.bind_keys([
+                KeyBinding::new("escape", FinishText, Some("TextEditing")),
+                KeyBinding::new("ctrl-c", TextCopy, Some("TextEditing")),
+                KeyBinding::new("ctrl-v", TextPaste, Some("TextEditing")),
+                KeyBinding::new("ctrl-a", TextSelectAll, Some("TextEditing")),
+            ]);
         });
         let background = Rc::new(Background::new().unwrap());
         cx.add_window_view(move |window, cx| {
@@ -1859,7 +1892,6 @@ mod tests {
         });
     }
     #[gpui::test]
-    #[ignore = "mixed-direction visual selection requires discontiguous logical ranges"]
     fn shift_selection_from_latin_into_rtl_selects_visual_characters(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1869,10 +1901,126 @@ mod tests {
         cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
         cx.simulate_input("abc אבג xyz");
         cx.simulate_keystrokes("home shift-right shift-right shift-right shift-right shift-right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.editing.as_ref().unwrap().selected_ranges(),
+                vec![0..4, 8..10]
+            );
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        cx.update(|_, cx| {
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "abc ג");
+        });
         cx.simulate_keystrokes("backspace");
         view.read_with(cx, |v, _| {
             let edit = v.editing.as_ref().unwrap();
             assert_eq!(edit.buffer.text, "אב xyz");
+        });
+    }
+    #[gpui::test]
+    fn mixed_selection_shrinks_reverses_and_replaces_only_visible_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc אבג xyz");
+        cx.simulate_keystrokes(
+            "home shift-right shift-right shift-right shift-right shift-right shift-left",
+        );
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().selected_ranges(), vec![0..4])
+        });
+        cx.simulate_keystrokes("shift-right shift-right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.editing.as_ref().unwrap().selected_ranges(),
+                vec![0..4, 6..10]
+            )
+        });
+        cx.simulate_input("Q");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "Qא xyz")
+        });
+        cx.simulate_keystrokes("end shift-home shift-end");
+        view.read_with(cx, |v, _| {
+            assert!(v.editing.as_ref().unwrap().buffer.selection.is_empty())
+        });
+        cx.simulate_keystrokes("shift-left");
+        cx.simulate_input("!");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "Qא xy!")
+        });
+    }
+    #[gpui::test]
+    fn mixed_text_mouse_drag_and_ime_replace_preserve_unselected_characters(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("abc אבג xyz");
+        let (start, end) = view.read_with(cx, |v, _| {
+            let p = |byte, left: bool| {
+                let p = v
+                    .carets
+                    .iter()
+                    .filter(|(i, _)| *i == byte)
+                    .min_by(|(_, a), (_, b)| {
+                        if left {
+                            a.x.total_cmp(&b.x)
+                        } else {
+                            b.x.total_cmp(&a.x)
+                        }
+                    })
+                    .unwrap()
+                    .1;
+                stage.origin + point(px(p.x * v.zoom), px((p.y + 3.) * v.zoom))
+            };
+            (p(0, true), p(8, true))
+        });
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                use gpui::EntityInputHandler;
+                assert_eq!(
+                    v.editing.as_ref().unwrap().selected_ranges(),
+                    vec![0..4, 8..10]
+                );
+                let range = v.selected_text_range(false, window, cx).unwrap().range;
+                v.set_selected_text_range(range.clone(), window, cx);
+                v.replace_and_mark_text_in_range(Some(range), "中", Some(1..1), window, cx);
+                assert_eq!(v.editing.as_ref().unwrap().buffer.text, "中אב xyz");
+                v.replace_text_in_range(None, "文", window, cx);
+                assert_eq!(v.editing.as_ref().unwrap().buffer.text, "文אב xyz");
+            })
+        });
+    }
+    #[gpui::test]
+    fn shift_selects_combining_grapheme_and_contracts_back_to_anchor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("e\u{301}x");
+        cx.simulate_keystrokes("home shift-right");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().selected_ranges(), vec![0..3])
+        });
+        cx.simulate_keystrokes("shift-left");
+        view.read_with(cx, |v, _| {
+            assert!(v.editing.as_ref().unwrap().buffer.selection.is_empty())
+        });
+        cx.simulate_keystrokes("shift-right delete");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "x")
         });
     }
     #[gpui::test]

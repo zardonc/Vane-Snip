@@ -8,6 +8,7 @@ use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
     PremultipliedColorU8, Rect, Stroke, Transform,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
     static TEXT_LAYOUT: RefCell<RasterExport> = RefCell::new(RasterExport::default());
@@ -184,6 +185,100 @@ impl Node {
     }
     pub fn text_selection(&self, selection: Range<usize>) -> Vec<SceneBounds> {
         TEXT_LAYOUT.with(|renderer| renderer.borrow_mut().text_selection(self, selection))
+    }
+    /// Select graphemes whose visual centers lie between two absolute scene points.
+    pub fn text_selection_between(&self, anchor: Point, active: Point) -> Vec<Range<usize>> {
+        if anchor == active || self.text.is_empty() {
+            return Vec::new();
+        }
+        TEXT_LAYOUT.with(|renderer| {
+            let mut renderer = renderer.borrow_mut();
+            let buffer = renderer.text_buffer(self);
+            let origin = self.box_bounds();
+            let (first, last) = if (anchor.y, anchor.x) <= (active.y, active.x) {
+                (anchor, active)
+            } else {
+                (active, anchor)
+            };
+            let lines: Vec<_> = self.text.split('\n').collect();
+            let mut selected = Vec::new();
+            let mut line_starts = std::collections::HashMap::new();
+            let mut line_ends = std::collections::HashMap::new();
+            for run in buffer.layout_runs() {
+                let offset: usize = lines.iter().take(run.line_i).map(|s| s.len() + 1).sum();
+                let line = lines[run.line_i];
+                if !line_starts.contains_key(&run.line_i) {
+                    if let Some(x) = run.cursor_position(&Cursor::new(run.line_i, 0)) {
+                        line_starts.insert(
+                            run.line_i,
+                            Point {
+                                x: origin.x + x,
+                                y: origin.y + run.line_top,
+                            },
+                        );
+                    }
+                }
+                if let Some(x) = run.cursor_position(&Cursor::new(run.line_i, line.len())) {
+                    line_ends.insert(
+                        run.line_i,
+                        Point {
+                            x: origin.x + x,
+                            y: origin.y + run.line_top,
+                        },
+                    );
+                }
+                for (start, grapheme) in line.grapheme_indices(true) {
+                    let end = start + grapheme.len();
+                    for (x, width) in
+                        run.highlight(Cursor::new(run.line_i, start), Cursor::new(run.line_i, end))
+                    {
+                        let center = Point {
+                            x: origin.x + x + width / 2.0,
+                            y: origin.y + run.line_top,
+                        };
+                        if (center.y, center.x) >= (first.y, first.x)
+                            && (center.y, center.x) <= (last.y, last.x)
+                        {
+                            selected.push(offset + start..offset + end);
+                            break;
+                        }
+                    }
+                }
+            }
+            selected.sort_by_key(|range| (range.start, range.end));
+            selected.dedup();
+            for line_i in 0..lines.len().saturating_sub(1) {
+                if let (Some(before), Some(after)) =
+                    (line_ends.get(&line_i), line_starts.get(&(line_i + 1)))
+                {
+                    let (transition_start, transition_end) =
+                        if (before.y, before.x) <= (after.y, after.x) {
+                            (before, after)
+                        } else {
+                            (after, before)
+                        };
+                    if (first.y, first.x) <= (transition_start.y, transition_start.x)
+                        && (last.y, last.x) >= (transition_end.y, transition_end.x)
+                    {
+                        let newline =
+                            lines[..=line_i].iter().map(|s| s.len()).sum::<usize>() + line_i;
+                        selected.push(newline..newline + 1);
+                    }
+                }
+            }
+            selected.sort_by_key(|range| (range.start, range.end));
+            let mut merged: Vec<Range<usize>> = Vec::new();
+            for range in selected {
+                if let Some(previous) = merged.last_mut() {
+                    if range.start <= previous.end {
+                        previous.end = previous.end.max(range.end);
+                        continue;
+                    }
+                }
+                merged.push(range);
+            }
+            merged
+        })
     }
     fn with_text_layout<T>(&self, read: impl FnOnce(&TextBoundsCache) -> T) -> T {
         let width = self.box_bounds().width;
@@ -639,25 +734,37 @@ impl RasterExport {
                 ));
             }
             for glyph in run.glyphs {
-                let (start_x, end_x) = if glyph.level.is_rtl() {
-                    (glyph.x + glyph.w, glyph.x)
-                } else {
-                    (glyph.x, glyph.x + glyph.w)
-                };
-                carets.push((
-                    offset + glyph.start,
-                    Point {
-                        x: origin.x + start_x,
-                        y: origin.y + run.line_top,
-                    },
-                ));
-                carets.push((
-                    offset + glyph.end,
-                    Point {
-                        x: origin.x + end_x,
-                        y: origin.y + run.line_top,
-                    },
-                ));
+                let cluster = &run.text[glyph.start..glyph.end];
+                let graphemes: Vec<_> = cluster.grapheme_indices(true).collect();
+                let count = graphemes.len().max(1) as f32;
+                for (index, (relative, grapheme)) in graphemes.iter().enumerate() {
+                    let left = glyph.x + glyph.w * index as f32 / count;
+                    let right = glyph.x + glyph.w * (index + 1) as f32 / count;
+                    let (start_x, end_x) = if glyph.level.is_rtl() {
+                        (
+                            glyph.x + glyph.w - (left - glyph.x),
+                            glyph.x + glyph.w - (right - glyph.x),
+                        )
+                    } else {
+                        (left, right)
+                    };
+                    let start = glyph.start + *relative;
+                    let end = start + grapheme.len();
+                    carets.push((
+                        offset + start,
+                        Point {
+                            x: origin.x + start_x,
+                            y: origin.y + run.line_top,
+                        },
+                    ));
+                    carets.push((
+                        offset + end,
+                        Point {
+                            x: origin.x + end_x,
+                            y: origin.y + run.line_top,
+                        },
+                    ));
+                }
             }
         }
         if carets.is_empty() {
@@ -669,6 +776,13 @@ impl RasterExport {
                 },
             ));
         }
+        let grapheme_boundaries: std::collections::HashSet<_> = node
+            .text
+            .grapheme_indices(true)
+            .map(|(index, _)| index)
+            .chain(std::iter::once(node.text.len()))
+            .collect();
+        carets.retain(|(index, _)| grapheme_boundaries.contains(index));
         (height, carets)
     }
     fn draw_text(&mut self, pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
@@ -942,4 +1056,223 @@ fn utf16_byte(text: &str, index: usize) -> usize {
         units += c.len_utf16();
     }
     text.len()
+}
+
+#[cfg(test)]
+mod ligature_tests {
+    use super::*;
+
+    #[test]
+    fn carets_include_graphemes_inside_a_shaped_ligature() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../tests/fixtures/NotoSans-Regular.ttf").to_vec());
+        let mut renderer = RasterExport {
+            fonts: Some(FontSystem::new_with_locale_and_db("en-US".into(), db)),
+            cache: SwashCache::new(),
+        };
+        let mut scene = EditorScene::default();
+        let style = Style {
+            font: "Noto Sans".into(),
+            ..Style::default()
+        };
+        let id = scene.insert(
+            Tool::Text,
+            vec![Point::default(), Point { x: 400., y: 50. }],
+            style,
+            "ffi".into(),
+        );
+        let node = scene.node(id).unwrap();
+        let buffer = renderer.text_buffer(node);
+        let glyphs: Vec<_> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .collect();
+        assert_eq!(glyphs.len(), 1, "fixture must shape ffi as a single glyph");
+        assert_eq!((glyphs[0].start, glyphs[0].end), (0, 3));
+        let (_, carets) = renderer.layout_text(node);
+        let x = |index| carets.iter().find(|(byte, _)| *byte == index).unwrap().1.x;
+        assert!(x(0) < x(1) && x(1) < x(2) && x(2) < x(3));
+    }
+
+    #[test]
+    fn carets_stay_on_combining_and_emoji_grapheme_boundaries() {
+        let mut renderer = fixture_renderer();
+        let mut scene = EditorScene::default();
+        let text = "e\u{301} 👩‍👩‍👧‍👦";
+        let id = scene.insert(Tool::Text, text_box(), fixture_style(), text.into());
+        let carets = renderer.layout_text(scene.node(id).unwrap()).1;
+        let boundaries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        assert!(carets.iter().all(|(index, _)| boundaries.contains(index)));
+        for boundary in boundaries {
+            assert!(
+                carets.iter().any(|(index, _)| *index == boundary),
+                "missing grapheme boundary {boundary}"
+            );
+        }
+    }
+
+    #[test]
+    fn visual_selection_returns_sorted_logical_ranges_and_shrinks() {
+        let mut renderer = fixture_renderer();
+        let mut scene = EditorScene::default();
+        let text = "abc אבג xyz";
+        let id = scene.insert(Tool::Text, text_box(), fixture_style(), text.into());
+        let node = scene.node(id).unwrap();
+        TEXT_LAYOUT.with(|layout| *layout.borrow_mut() = fixture_renderer());
+        let buffer = renderer.text_buffer(node);
+        let run = buffer.layout_runs().next().unwrap();
+        let mut centers = Vec::new();
+        for (start, grapheme) in text.grapheme_indices(true) {
+            for (x, width) in run.highlight(
+                Cursor::new(0, start),
+                Cursor::new(0, start + grapheme.len()),
+            ) {
+                centers.push((x + width / 2.0, start));
+                break;
+            }
+        }
+        centers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let span = |count: usize| (centers[0].0 - 0.01, centers[count - 1].0 + 0.01);
+        let line_y = run.line_top;
+        let (left5, right5) = span(5);
+        let forward = node.text_selection_between(
+            Point {
+                x: left5,
+                y: line_y,
+            },
+            Point {
+                x: right5,
+                y: line_y,
+            },
+        );
+        assert_eq!(forward, vec![0..4, 8..10]);
+        assert!(
+            node.text_selection_between(
+                Point {
+                    x: left5,
+                    y: line_y
+                },
+                Point {
+                    x: left5,
+                    y: line_y
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            node.text_selection_between(
+                Point {
+                    x: right5,
+                    y: line_y
+                },
+                Point {
+                    x: left5,
+                    y: line_y
+                }
+            ),
+            forward
+        );
+        let (left3, right3) = span(3);
+        assert_eq!(
+            node.text_selection_between(
+                Point {
+                    x: left3,
+                    y: line_y
+                },
+                Point {
+                    x: right3,
+                    y: line_y
+                }
+            ),
+            vec![0..3]
+        );
+    }
+
+    #[test]
+    fn visual_selection_keeps_combining_clusters_and_crossed_newlines() {
+        let mut renderer = fixture_renderer();
+        let mut scene = EditorScene::default();
+        let text = "e\u{301}x\ny";
+        let id = scene.insert(Tool::Text, text_box(), fixture_style(), text.into());
+        let node = scene.node(id).unwrap();
+        TEXT_LAYOUT.with(|layout| *layout.borrow_mut() = fixture_renderer());
+        let carets = renderer.layout_text(node).1;
+        let first = carets.iter().find(|(i, _)| *i == 0).unwrap().1;
+        let last = carets.iter().find(|(i, _)| *i == text.len()).unwrap().1;
+        assert_eq!(
+            node.text_selection_between(first, last),
+            vec![0..text.len()]
+        );
+    }
+
+    #[test]
+    fn visual_selection_covers_trailing_and_consecutive_newlines() {
+        for text in ["A\n", "\n\n"] {
+            let mut renderer = fixture_renderer();
+            let mut scene = EditorScene::default();
+            let id = scene.insert(Tool::Text, text_box(), fixture_style(), text.into());
+            let node = scene.node(id).unwrap();
+            TEXT_LAYOUT.with(|layout| *layout.borrow_mut() = fixture_renderer());
+            let carets = renderer.layout_text(node).1;
+            let first = carets.iter().find(|(index, _)| *index == 0).unwrap().1;
+            let last = carets
+                .iter()
+                .find(|(index, _)| *index == text.len())
+                .unwrap()
+                .1;
+            assert_eq!(
+                node.text_selection_between(first, last),
+                vec![0..text.len()]
+            );
+            let before_newline = carets.iter().find(|(index, _)| *index == 1).unwrap().1;
+            let after_newline = carets.iter().find(|(index, _)| *index == 2).unwrap().1;
+            assert_eq!(
+                node.text_selection_between(before_newline, after_newline),
+                vec![1..2]
+            );
+        }
+    }
+
+    #[test]
+    fn soft_wrap_does_not_create_a_newline_selection_range() {
+        let mut renderer = fixture_renderer();
+        let mut scene = EditorScene::default();
+        let id = scene.insert(
+            Tool::Text,
+            vec![Point::default(), Point { x: 20., y: 50. }],
+            fixture_style(),
+            "abcd".into(),
+        );
+        let node = scene.node(id).unwrap();
+        TEXT_LAYOUT.with(|layout| *layout.borrow_mut() = fixture_renderer());
+        let carets = renderer.layout_text(node).1;
+        let first = carets.iter().find(|(index, _)| *index == 0).unwrap().1;
+        let last = carets.iter().find(|(index, _)| *index == 4).unwrap().1;
+        assert!(first.y < last.y, "fixture text should wrap at 20 px");
+        assert_eq!(node.text_selection_between(first, last), vec![0..4]);
+    }
+
+    fn fixture_renderer() -> RasterExport {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../tests/fixtures/NotoSans-Regular.ttf").to_vec());
+        RasterExport {
+            fonts: Some(FontSystem::new_with_locale_and_db("en-US".into(), db)),
+            cache: SwashCache::new(),
+        }
+    }
+
+    fn fixture_style() -> Style {
+        Style {
+            font: "Noto Sans".into(),
+            ..Style::default()
+        }
+    }
+
+    fn text_box() -> Vec<Point> {
+        vec![Point::default(), Point { x: 400., y: 50. }]
+    }
 }

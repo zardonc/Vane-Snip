@@ -1,5 +1,5 @@
 //! GPUI routes this handler to Windows IMM32; caret bounds come from the physical raster shaper.
-use crate::editor::Editor;
+use crate::editor::{Editor, VisualSelection};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point, px, size};
 use std::ops::Range;
 impl Editor {
@@ -13,9 +13,28 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(edit) = self.editing.as_mut() {
-            edit.buffer.replace(range, text, marked, selection);
+            let replaces_selection = edit.buffer.marked.is_none()
+                && edit.visual_selection.is_some()
+                && range
+                    .as_ref()
+                    .is_none_or(|r| edit.buffer.from_utf16(r.clone()) == edit.buffer.selection);
+            if replaces_selection && !edit.buffer.selection.is_empty() {
+                let ranges = edit.selected_ranges();
+                let start = ranges
+                    .first()
+                    .map(|r| r.start)
+                    .unwrap_or(edit.buffer.selection.start);
+                for selected in ranges.into_iter().rev() {
+                    edit.buffer.text.replace_range(selected, "");
+                }
+                edit.buffer.selection = start..start;
+                edit.buffer.replace(None, text, marked, selection);
+            } else {
+                edit.buffer.replace(range, text, marked, selection);
+            }
             edit.anchor = None;
             edit.caret_affinity = None;
+            edit.visual_selection = None;
             if let Some(node) = self.document.scene.node_mut(edit.id) {
                 node.text = edit.buffer.text.clone();
             }
@@ -24,6 +43,33 @@ impl Editor {
         window.notify_text_selection_changed(&self.focus);
         self.changed(cx);
     }
+    pub(super) fn select_visual(
+        &mut self,
+        anchor: (usize, vane_core::editor::Point),
+        active: (usize, vane_core::editor::Point),
+    ) {
+        let Some(edit) = self.editing.as_mut() else {
+            return;
+        };
+        let ranges = self
+            .document
+            .scene
+            .node(edit.id)
+            .map(|node| node.text_selection_between(anchor.1, active.1))
+            .unwrap_or_default();
+        edit.buffer.selection = ranges
+            .first()
+            .zip(ranges.last())
+            .map(|(first, last)| first.start..last.end)
+            .unwrap_or(active.0..active.0);
+        edit.anchor = Some(anchor.0);
+        edit.caret_affinity = Some(active);
+        edit.visual_selection = Some(VisualSelection {
+            anchor,
+            active,
+            ranges,
+        });
+    }
     pub(super) fn text_key(
         &mut self,
         key: &str,
@@ -31,143 +77,117 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let visual = self.editing.as_ref().and_then(|edit| {
-            if !matches!(key, "left" | "right") || edit.buffer.marked.is_some() {
-                return None;
-            }
-            let selection = &edit.buffer.selection;
-            let anchor = if shift {
-                edit.anchor.unwrap_or(selection.start)
-            } else {
-                selection.start
-            };
-            let active = if shift && anchor == selection.end {
-                selection.start
-            } else {
-                selection.end
-            };
-            if !shift && !selection.is_empty() {
-                let a = (selection.start, self.caret(selection.start));
-                let b = (selection.end, self.caret(selection.end));
-                let order =
-                    a.1.y
-                        .total_cmp(&b.1.y)
-                        .then_with(|| a.1.x.total_cmp(&b.1.x));
-                return Some(if (key == "left") == order.is_lt() {
-                    a
-                } else {
-                    b
-                });
-            }
-            let current = self.active_caret(active);
-            let right = key == "right";
-            self.carets
-                .iter()
-                .copied()
-                .filter(|(_, p)| {
-                    let order =
-                        p.y.total_cmp(&current.y)
-                            .then_with(|| p.x.total_cmp(&current.x));
-                    if right { order.is_gt() } else { order.is_lt() }
-                })
-                .min_by(|(a_index, a), (b_index, b)| {
-                    let order = a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x));
-                    let order = if right { order } else { order.reverse() };
-                    order.then_with(|| a_index.abs_diff(active).cmp(&b_index.abs_diff(active)))
-                })
-                .or(Some((active, current)))
-        });
-        let visual_anchor = self.editing.as_ref().and_then(|edit| {
-            if !shift || !edit.buffer.selection.is_empty() {
-                return None;
-            }
-            let (next, _) = visual?;
-            let current = self.active_caret(edit.buffer.selection.start);
-            self.carets
-                .iter()
-                .filter(|(_, p)| (p.x - current.x).abs() < 0.01 && (p.y - current.y).abs() < 0.01)
-                .map(|(byte, _)| *byte)
-                .filter(|byte| {
-                    let range = (*byte).min(next)..(*byte).max(next);
-                    edit.buffer
-                        .text
-                        .get(range)
-                        .is_some_and(|s| s.chars().count() == 1)
-                })
-                .min_by_key(|byte| byte.abs_diff(edit.buffer.selection.start))
-        });
-        let Some(edit) = self.editing.as_mut() else {
+        let Some(edit) = self.editing.as_ref() else {
             return false;
         };
         if edit.buffer.marked.is_some() {
             return false;
         }
         let selected = edit.buffer.selection.clone();
-        let text = &edit.buffer.text;
-        match key {
-            "backspace" | "delete" => {
-                let range = if selected.is_empty() {
-                    if key == "backspace" {
-                        text[..selected.start]
-                            .char_indices()
-                            .last()
-                            .map(|(i, _)| i)
-                            .unwrap_or(0)..selected.end
-                    } else {
-                        selected.start
-                            ..text[selected.end..]
-                                .chars()
-                                .next()
-                                .map(|c| selected.end + c.len_utf8())
-                                .unwrap_or(selected.end)
-                    }
+        if matches!(key, "backspace" | "delete") {
+            if !selected.is_empty() {
+                self.replace_text(None, "", false, None, window, cx);
+            } else {
+                let text = &edit.buffer.text;
+                let range = if key == "backspace" {
+                    text[..selected.start]
+                        .char_indices()
+                        .last()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)..selected.end
                 } else {
-                    selected
+                    selected.start
+                        ..text[selected.end..]
+                            .chars()
+                            .next()
+                            .map(|c| selected.end + c.len_utf8())
+                            .unwrap_or(selected.end)
                 };
                 let range = edit.buffer.to_utf16(range);
                 self.replace_text(Some(range), "", false, None, window, cx);
-                true
             }
-            "left" | "right" | "home" | "end" => {
-                let anchor = if shift {
-                    if selected.is_empty()
-                        && let Some(visual_anchor) = visual_anchor
-                    {
-                        edit.anchor = Some(visual_anchor);
-                    }
-                    *edit
-                        .anchor
-                        .get_or_insert(visual_anchor.unwrap_or(selected.start))
-                } else {
-                    edit.anchor = None;
-                    selected.start
-                };
-                let active = if shift && anchor == selected.end {
-                    selected.start
-                } else {
-                    selected.end
-                };
-                let pos = match key {
-                    "left" | "right" => visual.map(|(byte, _)| byte).unwrap_or(active),
-                    "home" => 0,
-                    _ => text.len(),
-                };
-                edit.caret_affinity = visual.filter(|_| matches!(key, "left" | "right"));
-                edit.buffer.selection = if shift {
-                    anchor.min(pos)..anchor.max(pos)
-                } else {
-                    pos..pos
-                };
-                window.notify_text_selection_changed(&self.focus);
-                cx.notify();
-                true
-            }
-            "enter" => {
-                self.replace_text(None, "\n", false, None, window, cx);
-                true
-            }
-            _ => false,
+            return true;
         }
+        if matches!(key, "left" | "right" | "home" | "end") {
+            let active = edit.active_index();
+            let current = self.active_caret(active);
+            let anchor = edit
+                .visual_selection
+                .as_ref()
+                .map(|s| s.anchor)
+                .unwrap_or_else(|| {
+                    let byte = edit.anchor.unwrap_or(selected.start);
+                    (
+                        byte,
+                        if selected.is_empty() {
+                            current
+                        } else {
+                            self.caret(byte)
+                        },
+                    )
+                });
+            let next = match key {
+                "home" => (0, self.caret(0)),
+                "end" => (edit.buffer.text.len(), self.caret(edit.buffer.text.len())),
+                _ if !shift && !selected.is_empty() => {
+                    let endpoints = edit
+                        .visual_selection
+                        .as_ref()
+                        .map(|s| (s.anchor, s.active))
+                        .unwrap_or((
+                            (selected.start, self.caret(selected.start)),
+                            (selected.end, self.caret(selected.end)),
+                        ));
+                    let order = endpoints
+                        .0
+                        .1
+                        .y
+                        .total_cmp(&endpoints.1.1.y)
+                        .then_with(|| endpoints.0.1.x.total_cmp(&endpoints.1.1.x));
+                    if (key == "left") == order.is_lt() {
+                        endpoints.0
+                    } else {
+                        endpoints.1
+                    }
+                }
+                _ => {
+                    let right = key == "right";
+                    self.carets
+                        .iter()
+                        .copied()
+                        .filter(|(_, p)| {
+                            let order =
+                                p.y.total_cmp(&current.y)
+                                    .then_with(|| p.x.total_cmp(&current.x));
+                            if right { order.is_gt() } else { order.is_lt() }
+                        })
+                        .min_by(|(a_index, a), (b_index, b)| {
+                            let order = a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x));
+                            let order = if right { order } else { order.reverse() };
+                            order.then_with(|| {
+                                a_index.abs_diff(active).cmp(&b_index.abs_diff(active))
+                            })
+                        })
+                        .unwrap_or((active, current))
+                }
+            };
+            if shift {
+                self.select_visual(anchor, next);
+            } else if let Some(edit) = self.editing.as_mut() {
+                edit.anchor = None;
+                edit.buffer.selection = next.0..next.0;
+                edit.caret_affinity = Some(next);
+                edit.visual_selection = None;
+            }
+            window.notify_text_selection_changed(&self.focus);
+            cx.notify();
+            return true;
+        }
+        if key == "enter" {
+            self.replace_text(None, "\n", false, None, window, cx);
+            return true;
+        }
+        false
     }
     pub(super) fn caret(&self, index: usize) -> vane_core::editor::Point {
         self.carets
@@ -245,7 +265,18 @@ impl EntityInputHandler for Editor {
         Some(UTF16Selection {
             range: buffer.to_utf16(buffer.selection.clone()),
             reversed: self.editing.as_ref().is_some_and(|edit| {
-                edit.anchor == Some(buffer.selection.end) && !buffer.selection.is_empty()
+                edit.visual_selection
+                    .as_ref()
+                    .map(|s| {
+                        s.active
+                            .1
+                            .y
+                            .total_cmp(&s.anchor.1.y)
+                            .then_with(|| s.active.1.x.total_cmp(&s.anchor.1.x))
+                            .is_lt()
+                    })
+                    .unwrap_or(edit.anchor == Some(buffer.selection.end))
+                    && !buffer.selection.is_empty()
             }),
         })
     }
@@ -314,11 +345,14 @@ impl EntityInputHandler for Editor {
     ) {
         if let Some(edit) = self.editing.as_mut() {
             let selection = edit.buffer.from_utf16(range);
-            if selection != edit.buffer.selection || !selection.is_empty() {
+            if selection != edit.buffer.selection {
+                edit.visual_selection = None;
                 edit.caret_affinity = None;
             }
             edit.buffer.selection = selection;
-            edit.anchor = None;
+            if edit.visual_selection.is_none() {
+                edit.anchor = None;
+            }
         }
         window.notify_text_selection_changed(&self.focus);
         cx.notify();

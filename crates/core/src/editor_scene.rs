@@ -1,0 +1,802 @@
+//! Editable objects use original image pixels. Preview and every output share this exporter.
+use crate::ports::Raster;
+use anyhow::{Context, ensure};
+use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
+use tiny_skia::{
+    ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
+    PremultipliedColorU8, Rect, Stroke, Transform,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+impl Point {
+    pub fn distance(self, other: Self) -> f32 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Rectangle,
+    Arrow,
+    Pen,
+    Highlighter,
+    Text,
+    Redact,
+}
+impl Tool {
+    pub const ALL: [Self; 6] = [
+        Self::Rectangle,
+        Self::Arrow,
+        Self::Pen,
+        Self::Highlighter,
+        Self::Text,
+        Self::Redact,
+    ];
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap()
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    Mosaic,
+    Blur,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    pub color: [u8; 4],
+    pub width: f32,
+    pub font_size: f32,
+    pub font: String,
+    pub opacity: f32,
+    pub filter: Filter,
+    pub block: u32,
+    pub radius: f32,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            color: [238, 64, 64, 255],
+            width: 4.,
+            font_size: 24.,
+            font: "Segoe UI".into(),
+            opacity: 0.35,
+            filter: Filter::Mosaic,
+            block: 12,
+            radius: 8.,
+        }
+    }
+}
+impl Style {
+    pub fn for_tool(tool: Tool) -> Self {
+        let mut style = Self::default();
+        if tool == Tool::Highlighter {
+            style.color = [255, 211, 44, 255];
+            style.width = 18.;
+        }
+        style
+    }
+    pub fn normalized(mut self) -> Self {
+        self.width = self.width.clamp(1., 100.);
+        self.font_size = self.font_size.clamp(8., 240.);
+        self.opacity = self.opacity.clamp(0.05, 1.);
+        self.block = self.block.clamp(2, 128);
+        self.radius = self.radius.clamp(1., 64.);
+        self
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub id: u64,
+    pub tool: Tool,
+    pub points: Vec<Point>,
+    pub style: Style,
+    pub text: String,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+impl SceneBounds {
+    pub fn contains(self, p: Point, padding: f32) -> bool {
+        p.x >= self.x - padding
+            && p.y >= self.y - padding
+            && p.x <= self.x + self.width + padding
+            && p.y <= self.y + self.height + padding
+    }
+    pub fn corners(self) -> [Point; 4] {
+        [
+            Point {
+                x: self.x,
+                y: self.y,
+            },
+            Point {
+                x: self.x + self.width,
+                y: self.y,
+            },
+            Point {
+                x: self.x + self.width,
+                y: self.y + self.height,
+            },
+            Point {
+                x: self.x,
+                y: self.y + self.height,
+            },
+        ]
+    }
+}
+impl Node {
+    pub fn bounds(&self) -> SceneBounds {
+        let mut min = Point {
+            x: f32::INFINITY,
+            y: f32::INFINITY,
+        };
+        let mut max = Point {
+            x: f32::NEG_INFINITY,
+            y: f32::NEG_INFINITY,
+        };
+        for p in &self.points {
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+        }
+        if self.points.is_empty() {
+            return SceneBounds::default();
+        }
+        SceneBounds {
+            x: min.x,
+            y: min.y,
+            width: (max.x - min.x).max(1.),
+            height: (max.y - min.y).max(1.),
+        }
+    }
+    pub fn handles(&self) -> Vec<Point> {
+        if self.tool == Tool::Arrow {
+            self.points.clone()
+        } else {
+            self.bounds().corners().to_vec()
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rectangle {
+    pub origin: Point,
+    pub width: f32,
+    pub height: f32,
+    pub color: [u8; 4],
+    pub stroke: f32,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorScene {
+    pub nodes: Vec<Node>,
+    next_id: u64,
+}
+impl EditorScene {
+    pub fn insert(&mut self, tool: Tool, points: Vec<Point>, style: Style, text: String) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.nodes.push(Node {
+            id,
+            tool,
+            points,
+            style: style.normalized(),
+            text,
+        });
+        id
+    }
+    pub fn node(&self, id: u64) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+    pub fn node_mut(&mut self, id: u64) -> Option<&mut Node> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+    pub fn hit_test(&self, p: Point, tolerance: f32) -> Option<u64> {
+        self.nodes
+            .iter()
+            .rev()
+            .find(|n| {
+                let padding = if n.tool == Tool::Arrow {
+                    n.style.width * 4.
+                } else {
+                    n.style.width / 2.
+                };
+                if !n.bounds().contains(p, tolerance + padding) {
+                    return false;
+                }
+                match n.tool {
+                    Tool::Pen | Tool::Highlighter | Tool::Arrow => {
+                        let points = if n.tool == Tool::Pen {
+                            smooth_points(&n.points)
+                        } else {
+                            n.points.clone()
+                        };
+                        let hit = points.windows(2).any(|line| {
+                            segment_distance(p, line[0], line[1]) <= tolerance + n.style.width / 2.
+                        }) || points.len() == 1
+                            && points[0].distance(p) <= tolerance + n.style.width / 2.;
+                        hit || n.tool == Tool::Arrow
+                            && arrow_head(n).is_some_and(|[a, b, c]| inside_triangle(p, a, b, c))
+                    }
+                    _ => true,
+                }
+            })
+            .map(|n| n.id)
+    }
+    pub fn translate(&mut self, id: u64, delta: Point) {
+        if let Some(n) = self.node_mut(id) {
+            for p in &mut n.points {
+                p.x += delta.x;
+                p.y += delta.y;
+            }
+        }
+    }
+    pub fn resize(&mut self, id: u64, handle: usize, to: Point) {
+        if let Some(n) = self.node_mut(id) {
+            if n.tool == Tool::Arrow {
+                if let Some(p) = n.points.get_mut(handle) {
+                    *p = to;
+                }
+                return;
+            }
+            let old = n.bounds();
+            let opposite = old.corners()[(handle + 2) % 4];
+            let new = SceneBounds {
+                x: to.x.min(opposite.x),
+                y: to.y.min(opposite.y),
+                width: (to.x - opposite.x).abs().max(1.),
+                height: (to.y - opposite.y).abs().max(1.),
+            };
+            for p in &mut n.points {
+                p.x = new.x + (p.x - old.x) / old.width * new.width;
+                p.y = new.y + (p.y - old.y) / old.height * new.height;
+            }
+            if n.tool == Tool::Text {
+                n.style.font_size = (n.style.font_size * new.height / old.height).clamp(8., 240.);
+            }
+        }
+    }
+    pub fn set_style(&mut self, id: u64, style: Style) {
+        if let Some(n) = self.node_mut(id) {
+            n.style = style.normalized();
+        }
+    }
+    pub fn delete(&mut self, id: u64) {
+        self.nodes.retain(|n| n.id != id);
+    }
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+    }
+    pub fn has_redaction(&self) -> bool {
+        self.nodes.iter().any(|n| n.tool == Tool::Redact)
+    }
+    pub fn add_rectangle(&mut self, r: Rectangle) {
+        self.insert(
+            Tool::Rectangle,
+            vec![
+                r.origin,
+                Point {
+                    x: r.origin.x + r.width,
+                    y: r.origin.y + r.height,
+                },
+            ],
+            Style {
+                color: r.color,
+                width: r.stroke,
+                ..Style::default()
+            },
+            String::new(),
+        );
+    }
+    pub fn add_highlighter(&mut self, p: Vec<Point>) {
+        self.insert(
+            Tool::Highlighter,
+            p,
+            Style {
+                color: [255, 0, 0, 255],
+                width: 10.,
+                ..Style::default()
+            },
+            String::new(),
+        );
+    }
+    pub fn add_mosaic(&mut self, p: Point, w: f32, h: f32, block: u32) {
+        self.insert(
+            Tool::Redact,
+            vec![
+                p,
+                Point {
+                    x: p.x + w,
+                    y: p.y + h,
+                },
+            ],
+            Style {
+                block,
+                ..Style::default()
+            },
+            String::new(),
+        );
+    }
+    pub fn render(&self, source: &Raster) -> anyhow::Result<Raster> {
+        RasterExport::default().render(source, self, true)
+    }
+}
+fn smooth_points(points: &[Point]) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut output = vec![points[0]];
+    let mut start = points[0];
+    for pair in points[1..].windows(2) {
+        let control = pair[0];
+        let end = Point {
+            x: (control.x + pair[1].x) / 2.,
+            y: (control.y + pair[1].y) / 2.,
+        };
+        let steps = ((start.distance(control) + control.distance(end)) / 2.)
+            .ceil()
+            .clamp(8., 256.) as usize;
+        for index in 1..=steps {
+            let t = index as f32 / steps as f32;
+            let u = 1. - t;
+            output.push(Point {
+                x: u * u * start.x + 2. * u * t * control.x + t * t * end.x,
+                y: u * u * start.y + 2. * u * t * control.y + t * t * end.y,
+            });
+        }
+        start = end;
+    }
+    output.push(*points.last().unwrap());
+    output
+}
+fn arrow_head(node: &Node) -> Option<[Point; 3]> {
+    let a = *node.points.first()?;
+    let b = *node.points.get(1)?;
+    let angle = (b.y - a.y).atan2(b.x - a.x);
+    let length = (node.style.width * 4.).max(12.).min(a.distance(b) * 0.6);
+    Some([
+        b,
+        Point {
+            x: b.x - length * (angle - 0.5).cos(),
+            y: b.y - length * (angle - 0.5).sin(),
+        },
+        Point {
+            x: b.x - length * (angle + 0.5).cos(),
+            y: b.y - length * (angle + 0.5).sin(),
+        },
+    ])
+}
+fn inside_triangle(p: Point, a: Point, b: Point, c: Point) -> bool {
+    let cross = |u: Point, v: Point| (p.x - v.x) * (u.y - v.y) - (u.x - v.x) * (p.y - v.y);
+    let x = cross(a, b);
+    let y = cross(b, c);
+    let z = cross(c, a);
+    !(x < 0. || y < 0. || z < 0.) || !(x > 0. || y > 0. || z > 0.)
+}
+fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = dx * dx + dy * dy;
+    let t = if len > 0. {
+        ((p.x - a.x) * dx + (p.y - a.y) * dy) / len
+    } else {
+        0.
+    }
+    .clamp(0., 1.);
+    p.distance(Point {
+        x: a.x + dx * t,
+        y: a.y + dy * t,
+    })
+}
+
+pub struct RasterExport {
+    fonts: Option<FontSystem>,
+    cache: SwashCache,
+}
+impl Default for RasterExport {
+    fn default() -> Self {
+        Self {
+            fonts: None,
+            cache: SwashCache::new(),
+        }
+    }
+}
+impl RasterExport {
+    fn fonts(&mut self) -> &mut FontSystem {
+        self.fonts.get_or_insert_with(FontSystem::new)
+    }
+    pub fn font_families(&mut self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .fonts()
+            .db()
+            .faces()
+            .flat_map(|f| f.families.iter().map(|(name, _)| name.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+    /// Ignoring visible annotations can NEVER omit pixel redaction.
+    pub fn render(
+        &mut self,
+        source: &Raster,
+        scene: &EditorScene,
+        visible: bool,
+    ) -> anyhow::Result<Raster> {
+        let mut pixmap = Pixmap::new(source.width, source.height).context("Invalid canvas size")?;
+        ensure!(
+            source.rgba.len() == pixmap.data().len(),
+            "Invalid source pixels"
+        );
+        for (dest, src) in pixmap
+            .pixels_mut()
+            .iter_mut()
+            .zip(source.rgba.as_chunks::<4>().0)
+        {
+            *dest = ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
+        }
+        for node in &scene.nodes {
+            if node.tool == Tool::Redact {
+                filter(&mut pixmap, node)?;
+                continue;
+            }
+            if !visible {
+                continue;
+            }
+            if node.tool == Tool::Text {
+                self.draw_text(&mut pixmap, node)?;
+                continue;
+            }
+            draw_vector(&mut pixmap, node)?;
+        }
+        Ok(Raster {
+            width: source.width,
+            height: source.height,
+            rgba: pixmap
+                .pixels()
+                .iter()
+                .flat_map(|p| {
+                    let c = p.demultiply();
+                    [c.red(), c.green(), c.blue(), c.alpha()]
+                })
+                .collect(),
+        })
+    }
+    fn text_buffer(&mut self, node: &Node) -> Buffer {
+        let bounds = node.bounds();
+        let fonts = self.fonts();
+        let mut buffer = Buffer::new(
+            fonts,
+            Metrics::new(node.style.font_size, node.style.font_size * 1.25),
+        );
+        let mut borrowed = buffer.borrow_with(fonts);
+        borrowed.set_size(Some(bounds.width), None);
+        borrowed.set_text(
+            &node.text,
+            &Attrs::new().family(Family::Name(&node.style.font)),
+            Shaping::Advanced,
+            None,
+        );
+        borrowed.shape_until_scroll(false);
+        buffer
+    }
+    /// UTF-8 byte caret locations from the same shaping used for export.
+    pub fn text_carets(&mut self, node: &Node) -> Vec<(usize, Point)> {
+        let buffer = self.text_buffer(node);
+        let origin = node.bounds();
+        let mut carets = vec![(
+            0,
+            Point {
+                x: origin.x,
+                y: origin.y,
+            },
+        )];
+        let lines: Vec<_> = node.text.split('\n').collect();
+        for run in buffer.layout_runs() {
+            let offset = lines
+                .iter()
+                .take(run.line_i)
+                .map(|s| s.len() + 1)
+                .sum::<usize>();
+            for glyph in run.glyphs {
+                carets.push((
+                    offset + glyph.start,
+                    Point {
+                        x: origin.x + glyph.x,
+                        y: origin.y + run.line_top,
+                    },
+                ));
+                carets.push((
+                    offset + glyph.end,
+                    Point {
+                        x: origin.x + glyph.x + glyph.w,
+                        y: origin.y + run.line_top,
+                    },
+                ));
+            }
+        }
+        carets
+    }
+    fn draw_text(&mut self, pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
+        let bounds = node.bounds();
+        let mut buffer = self.text_buffer(node);
+        let fonts = self.fonts.as_mut().context("Missing font system")?;
+        let c = node.style.color;
+        buffer.draw(
+            fonts,
+            &mut self.cache,
+            Color::rgba(c[0], c[1], c[2], c[3]),
+            |x, y, w, h, color| {
+                if let Some(rect) =
+                    Rect::from_xywh(bounds.x + x as f32, bounds.y + y as f32, w as f32, h as f32)
+                {
+                    let mut paint = Paint::default();
+                    paint.set_color_rgba8(color.r(), color.g(), color.b(), color.a());
+                    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                }
+            },
+        );
+        Ok(())
+    }
+}
+fn vector_path(node: &Node) -> Option<tiny_skia::Path> {
+    let mut path = PathBuilder::new();
+    let first = *node.points.first()?;
+    if node.tool == Tool::Rectangle {
+        let r = node.bounds();
+        path.push_rect(Rect::from_xywh(r.x, r.y, r.width, r.height)?);
+    } else {
+        path.move_to(first.x, first.y);
+        if node.tool == Tool::Pen && node.points.len() > 2 {
+            for pair in node.points[1..].windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                path.quad_to(a.x, a.y, (a.x + b.x) / 2., (a.y + b.y) / 2.);
+            }
+            let end = *node.points.last()?;
+            path.line_to(end.x, end.y);
+        } else {
+            for p in node.points.iter().skip(1) {
+                path.line_to(p.x, p.y);
+            }
+        }
+        if node.points.len() == 1 {
+            path.line_to(first.x + 0.01, first.y);
+        }
+    }
+    path.finish()
+}
+fn draw_vector(pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
+    let Some(path) = vector_path(node) else {
+        return Ok(());
+    };
+    let c = node.style.color;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(
+        c[0],
+        c[1],
+        c[2],
+        if node.tool == Tool::Highlighter {
+            255
+        } else {
+            c[3]
+        },
+    );
+    let stroke = Stroke {
+        width: node.style.width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    if node.tool == Tool::Highlighter {
+        let mut layer = Pixmap::new(pixmap.width(), pixmap.height())
+            .context("Cannot allocate highlighter layer")?;
+        layer.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        pixmap.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &PixmapPaint {
+                opacity: node.style.opacity,
+                ..PixmapPaint::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    } else {
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+    if node.tool == Tool::Arrow && node.points.len() >= 2 {
+        let a = node.points[0];
+        let b = node.points[1];
+        let angle = (b.y - a.y).atan2(b.x - a.x);
+        let length = (node.style.width * 4.).max(12.).min(a.distance(b) * 0.6);
+        let mut head = PathBuilder::new();
+        head.move_to(b.x, b.y);
+        for sign in [-1., 1.] {
+            head.line_to(
+                b.x - length * (angle + sign * 0.5).cos(),
+                b.y - length * (angle + sign * 0.5).sin(),
+            );
+        }
+        head.close();
+        if let Some(head) = head.finish() {
+            pixmap.fill_path(
+                &head,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    Ok(())
+}
+fn filter(pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
+    let r = node.bounds();
+    let x0 = r.x.floor().clamp(0., pixmap.width() as f32) as u32;
+    let y0 = r.y.floor().clamp(0., pixmap.height() as f32) as u32;
+    let x1 = (r.x + r.width).ceil().clamp(0., pixmap.width() as f32) as u32;
+    let y1 = (r.y + r.height).ceil().clamp(0., pixmap.height() as f32) as u32;
+    if x0 >= x1 || y0 >= y1 {
+        return Ok(());
+    }
+    let stride = pixmap.width();
+    match node.style.filter {
+        Filter::Mosaic => {
+            let block = node.style.block.max(2);
+            for y in (y0..y1).step_by(block as usize) {
+                for x in (x0..x1).step_by(block as usize) {
+                    let right = x.saturating_add(block).min(x1);
+                    let bottom = y.saturating_add(block).min(y1);
+                    let mut sums = [0u64; 4];
+                    let count = u64::from((right - x) * (bottom - y));
+                    for yy in y..bottom {
+                        for xx in x..right {
+                            let p = pixmap.pixel(xx, yy).unwrap();
+                            for (sum, value) in
+                                sums.iter_mut()
+                                    .zip([p.red(), p.green(), p.blue(), p.alpha()])
+                            {
+                                *sum += u64::from(value);
+                            }
+                        }
+                    }
+                    let color = PremultipliedColorU8::from_rgba(
+                        (sums[0] / count) as u8,
+                        (sums[1] / count) as u8,
+                        (sums[2] / count) as u8,
+                        (sums[3] / count) as u8,
+                    )
+                    .context("Invalid mosaic alpha")?;
+                    for yy in y..bottom {
+                        for xx in x..right {
+                            pixmap.pixels_mut()[(yy * stride + xx) as usize] = color;
+                        }
+                    }
+                }
+            }
+        }
+        Filter::Blur => {
+            // Blur premultiplied colour and alpha together to avoid transparent-edge halos.
+            let mut crop = image::RgbaImage::new(x1 - x0, y1 - y0);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = pixmap.pixel(x, y).unwrap();
+                    crop.put_pixel(
+                        x - x0,
+                        y - y0,
+                        image::Rgba([p.red(), p.green(), p.blue(), p.alpha()]),
+                    );
+                }
+            }
+            let blurred = image::imageops::blur(&crop, node.style.radius.clamp(1., 64.));
+            for (x, y, p) in blurred.enumerate_pixels() {
+                pixmap.pixels_mut()[((y + y0) * stride + x + x0) as usize] =
+                    PremultipliedColorU8::from_rgba(
+                        p[0].min(p[3]),
+                        p[1].min(p[3]),
+                        p[2].min(p[3]),
+                        p[3],
+                    )
+                    .context("Invalid blur alpha")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct EditorLifecycle {
+    next: u64,
+    windows: std::collections::BTreeMap<u64, bool>,
+}
+impl EditorLifecycle {
+    pub fn open(&mut self) -> (u64, bool) {
+        if let Some((&id, _)) = self.windows.iter().find(|(_, pinned)| !**pinned) {
+            return (id, true);
+        }
+        self.next += 1;
+        self.windows.insert(self.next, false);
+        (self.next, false)
+    }
+    pub fn pin(&mut self, id: u64, pinned: bool) {
+        if let Some(value) = self.windows.get_mut(&id) {
+            *value = pinned;
+        }
+    }
+    pub fn close(&mut self, id: u64) {
+        self.windows.remove(&id);
+    }
+    pub fn is_pinned(&self, id: u64) -> bool {
+        self.windows.get(&id) == Some(&true)
+    }
+    pub fn count(&self) -> usize {
+        self.windows.len()
+    }
+}
+
+/// A native input session uses byte ranges internally and UTF-16 only at the OS boundary.
+#[derive(Clone, Debug, Default)]
+pub struct TextBuffer {
+    pub text: String,
+    pub selection: std::ops::Range<usize>,
+    pub marked: Option<std::ops::Range<usize>>,
+}
+impl TextBuffer {
+    pub fn new(text: String) -> Self {
+        let end = text.len();
+        Self {
+            text,
+            selection: end..end,
+            marked: None,
+        }
+    }
+    pub fn replace(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        text: &str,
+        mark: bool,
+        selected: Option<std::ops::Range<usize>>,
+    ) {
+        let range = range.map(|r| self.from_utf16(r)).unwrap_or_else(|| {
+            self.marked
+                .clone()
+                .unwrap_or_else(|| self.selection.clone())
+        });
+        self.text.replace_range(range.clone(), text);
+        let end = range.start + text.len();
+        self.selection = end..end;
+        self.marked = mark.then_some(range.start..end);
+        if mark && let Some(selected) = selected {
+            self.selection = range.start + utf16_byte(text, selected.start)
+                ..range.start + utf16_byte(text, selected.end);
+        }
+    }
+    pub fn from_utf16(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        utf16_byte(&self.text, range.start)..utf16_byte(&self.text, range.end)
+    }
+    pub fn to_utf16(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.text[..range.start.min(self.text.len())]
+            .encode_utf16()
+            .count()
+            ..self.text[..range.end.min(self.text.len())]
+                .encode_utf16()
+                .count()
+    }
+}
+fn utf16_byte(text: &str, index: usize) -> usize {
+    let mut units = 0;
+    for (byte, c) in text.char_indices() {
+        if units >= index {
+            return byte;
+        }
+        units += c.len_utf16();
+    }
+    text.len()
+}

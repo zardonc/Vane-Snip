@@ -59,10 +59,7 @@ pub fn launch(
         let frames = state.borrow().session.frames().to_vec();
         for frame in frames {
             let bounds = frame.bounds;
-            let image =
-                image::RgbaImage::from_raw(bounds.width, bounds.height, frame.rgba.to_vec())
-                    .ok_or_else(|| anyhow::anyhow!("Invalid display image"))?;
-            let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+            let image = crate::preview::render_image(bounds.width, bounds.height, &frame.rgba)?;
             let state_for_window = state.clone();
             let runtime = background.clone();
             let pending = cx.update(|cx| {
@@ -250,8 +247,20 @@ impl Overlay {
                 cx.refresh_windows();
             }
             Ok(Outcome::AnnotationPlaceholder) => {
-                self.state.borrow_mut().message = Some(self.text("future_annotation"));
-                cx.refresh_windows();
+                let raster = self.state.borrow().session.crop();
+                match raster {
+                    Ok(raster) => {
+                        let background = self.background.clone();
+                        let locale = self.locale;
+                        self.close(window, cx);
+                        crate::editor::launch(raster, background, locale, cx)
+                            .detach_and_log_err(cx);
+                    }
+                    Err(error) => {
+                        self.state.borrow_mut().message = Some(error.to_string());
+                        cx.refresh_windows();
+                    }
+                }
             }
             Ok(Outcome::Copy) => {
                 let result = self

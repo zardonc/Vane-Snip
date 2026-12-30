@@ -7676,11 +7676,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "cosmic-text",
  "image",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tiny-skia",
  "tokio",
 ]
 

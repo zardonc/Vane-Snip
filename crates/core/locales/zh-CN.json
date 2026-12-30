@@ -10,5 +10,13 @@
   "future_recognition": "识别功能将在后续更新中开放。", "future_annotation": "标注功能将在后续更新中开放。",
   "copied": "已复制到剪贴板", "saved": "图片已保存", "hotkey": "Ctrl + Shift + A",
   "settings": "偏好设置", "error": "操作未能完成", "png": "PNG 图片", "jpeg": "JPEG 图片",
-  "webp": "WebP 图片", "done": "完成", "replace_image": "是否替换现有图片？"
+  "webp": "WebP 图片", "done": "完成", "replace_image": "是否替换现有图片？",
+  "editor_title": "图片编辑", "editor_pin": "钉住", "editor_pinned": "已钉住",
+  "editor_privacy": "分享前请先脱敏", "editor_sanitized": "脱敏像素烤入输出",
+  "editor_recognize": "脱敏并识别", "editor_recognize_text": "离线文字识别", "editor_recognize_qr": "二维码",
+  "editor_ignore_annotations": "忽略可见标注（保留脱敏）", "editor_recognition_unavailable": "此版本尚未连接离线识别。",
+  "editor_rectangle": "▭ 矩形 · R", "editor_arrow": "↗ 箭头 · A", "editor_pen": "∿ 画笔 · P",
+  "editor_highlighter": "━ 荧光笔 · H", "editor_text": "T 文字 · T", "editor_redact": "▧ 脱敏 · M",
+  "editor_width": "线宽", "editor_mosaic": "马赛克", "editor_blur": "模糊", "editor_block": "块大小",
+  "editor_radius": "半径", "editor_delete": "删除", "editor_clear": "清空"
 }

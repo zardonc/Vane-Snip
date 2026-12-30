@@ -2,19 +2,25 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
 mod desktop;
+mod editor;
+mod editor_document;
+mod editor_input;
+mod editor_native;
 mod native;
 mod output;
 mod overlay;
+mod preview;
 mod shell;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};
 use vane_core::config::{SettingsDatabase, resolve_data_directory};
 fn main() -> anyhow::Result<()> {
     let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
+    let editor_smoke_test = std::env::args().any(|arg| arg == "--editor-smoke-test");
     let Some(_instance) = native::SingleInstance::acquire()? else {
         return Ok(());
     };
-    let data = if smoke_test {
+    let data = if smoke_test || editor_smoke_test {
         let path =
             std::env::current_dir()?.join("target/implementation-evidence/native-smoke-data");
         std::fs::create_dir_all(&path)?;
@@ -33,6 +39,22 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            if editor_smoke_test {
+                cx.set_quit_mode(gpui::QuitMode::Explicit);
+                let task = editor::smoke(background.clone(), locale, cx);
+                cx.spawn(async move |cx| match task.await {
+                    Ok(()) => {
+                        eprintln!("Native editor smoke passed");
+                        cx.update(|cx| cx.quit());
+                    }
+                    Err(error) => {
+                        eprintln!("Native editor smoke failed: {error:#}");
+                        std::process::exit(1)
+                    }
+                })
+                .detach();
+                return;
+            }
             let (tray, events) = match desktop::DesktopTray::new(locale) {
                 Ok(result) => result,
                 Err(error) => {

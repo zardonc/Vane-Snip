@@ -323,14 +323,14 @@ impl Editor {
     }
     fn discover_fonts(&mut self, cx: &mut Context<Self>) {
         let renderer = self.renderer.clone();
-        let result = self.background.dispatch(async move {
+        let result = cx.background_executor().spawn(async move {
             renderer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Font cache unavailable"))
                 .map(|mut r| r.font_families())
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(fonts)) = result.recv().await {
+            if let Ok(fonts) = result.await {
                 let _ = this.update(cx, |view, cx| {
                     view.fonts = fonts;
                     cx.notify();
@@ -355,7 +355,7 @@ impl Editor {
         let source = self.source.clone();
         let renderer = self.renderer.clone();
         let editing = self.editing.as_ref().map(|e| e.id);
-        let result = self.background.dispatch(async move {
+        let result = cx.background_executor().spawn(async move {
             let mut renderer = renderer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Raster cache unavailable"))?;
@@ -367,19 +367,18 @@ impl Editor {
             Ok::<_, anyhow::Error>((raster, carets))
         });
         cx.spawn(async move |this, cx| {
-            let result = result.recv().await;
+            let result = result.await;
             let _ = this.update(cx, |view, cx| {
                 view.rendering = false;
                 if view.revision == revision {
                     match result {
-                        Ok(Ok((raster, carets))) => match image(&raster) {
+                        Ok((raster, carets)) => match image(&raster) {
                             Ok(preview) => {
                                 view.preview = preview;
                                 view.carets = carets;
                             }
                             Err(error) => view.error = Some(error.to_string()),
                         },
-                        Ok(Err(error)) => view.error = Some(error.to_string()),
                         Err(error) => view.error = Some(error.to_string()),
                     }
                 } else {
@@ -554,6 +553,9 @@ impl Editor {
         {
             native::release_mouse();
             self.document.commit(drag.before);
+            if let Some(node) = self.document.scene.node(drag.id) {
+                self.styles[node.tool.index()] = node.style.clone();
+            }
             self.changed(cx);
         }
     }
@@ -562,6 +564,7 @@ impl Editor {
         self.selected = Some(id);
         self.tool = Tool::Text;
         let node = self.document.scene.node(id).unwrap();
+        self.styles[Tool::Text.index()] = node.style.clone();
         self.editing = Some(TextEditing {
             id,
             before: self.document.scene.clone(),

@@ -4,5 +4,6 @@ pub mod config;
 pub mod i18n;
 pub mod imaging;
 pub mod ports;
+pub mod recognition;
 pub mod runtime;
 pub mod theme;

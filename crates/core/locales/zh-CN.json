@@ -10,5 +10,11 @@
   "future_recognition": "识别功能将在后续更新中开放。", "future_annotation": "标注功能将在后续更新中开放。",
   "copied": "已复制到剪贴板", "saved": "图片已保存", "hotkey": "Ctrl + Shift + A",
   "settings": "偏好设置", "error": "操作未能完成", "png": "PNG 图片", "jpeg": "JPEG 图片",
-  "webp": "WebP 图片", "done": "完成", "replace_image": "是否替换现有图片？"
+  "webp": "WebP 图片", "done": "完成", "replace_image": "是否替换现有图片？",
+  "extract_text": "提取普通文字", "decode_qr": "识别二维码", "pin": "钉住", "pinned": "已钉住",
+  "recognizing": "正在本地识别…", "recognition_failed": "识别失败", "no_qr": "未找到二维码，请尝试更清晰的图片。",
+  "no_text": "未找到文字，请尝试更清晰的图片或切换二维码模式。", "open_web": "浏览器打开", "copy_result": "复制结果",
+  "merge_lines": "合并孤立断行", "result_private": "本地处理 · 关闭窗口即释放图片",
+  "open_image": "打开本地图片", "paste_image": "粘贴剪贴板图片识别", "clipboard_no_image": "剪贴板中没有支持的图片，请复制图片或打开本地文件。",
+  "ocr_missing_languages": "未安装 Windows OCR 识别语言。请打开 Windows 设置 → 时间和语言 → 语言和区域 → 语言选项，安装所需语言的基本输入／OCR 组件后重试。Vane-Snip 不会下载模型。"
 }

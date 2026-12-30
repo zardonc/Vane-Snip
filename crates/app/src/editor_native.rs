@@ -1,32 +1,9 @@
 //! Native smoke evidence captures only the editor's own client rectangle.
+use crate::native::CaptureDc;
 use anyhow::ensure;
-use std::{mem::size_of, ptr};
+use std::mem::size_of;
 use vane_core::ports::Raster;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
-struct Capture {
-    screen: HDC,
-    memory: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-}
-impl Drop for Capture {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.old.is_null() {
-                SelectObject(self.memory, self.old);
-            }
-            if !self.bitmap.is_null() {
-                DeleteObject(self.bitmap);
-            }
-            if !self.memory.is_null() {
-                DeleteDC(self.memory);
-            }
-            if !self.screen.is_null() {
-                ReleaseDC(ptr::null_mut(), self.screen);
-            }
-        }
-    }
-}
 pub fn capture_client(window: &gpui::Window) -> anyhow::Result<Raster> {
     let hwnd = crate::native::hwnd(window)?;
     let mut rect = RECT::default();
@@ -42,33 +19,28 @@ pub fn capture_client(window: &gpui::Window) -> anyhow::Result<Raster> {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     ensure!(width > 0 && height > 0, "Empty editor client");
-    let mut capture = Capture {
-        screen: unsafe { GetDC(ptr::null_mut()) },
-        memory: ptr::null_mut(),
-        bitmap: ptr::null_mut(),
-        old: ptr::null_mut(),
-    };
-    ensure!(!capture.screen.is_null(), "Cannot access display pixels");
-    capture.memory = unsafe { CreateCompatibleDC(capture.screen) };
+    let mut capture = CaptureDc::new();
+    ensure!(!capture.screen.0.is_null(), "Cannot access display pixels");
+    capture.memory.0 = unsafe { CreateCompatibleDC(capture.screen.0) };
     ensure!(
-        !capture.memory.is_null(),
+        !capture.memory.0.is_null(),
         "Cannot allocate editor capture DC"
     );
-    capture.bitmap = unsafe { CreateCompatibleBitmap(capture.screen, width, height) };
+    capture.bitmap.0 = unsafe { CreateCompatibleBitmap(capture.screen.0, width, height) };
     ensure!(
-        !capture.bitmap.is_null(),
+        !capture.bitmap.0.is_null(),
         "Cannot allocate editor capture bitmap"
     );
-    capture.old = unsafe { SelectObject(capture.memory, capture.bitmap) };
+    capture.select_bitmap();
     ensure!(
         unsafe {
             BitBlt(
-                capture.memory,
+                capture.memory.0,
                 0,
                 0,
                 width,
                 height,
-                capture.screen,
+                capture.screen.0,
                 origin.x,
                 origin.y,
                 SRCCOPY | CAPTUREBLT,
@@ -76,8 +48,7 @@ pub fn capture_client(window: &gpui::Window) -> anyhow::Result<Raster> {
         } != 0,
         "Cannot capture editor pixels"
     );
-    unsafe { SelectObject(capture.memory, capture.old) };
-    capture.old = ptr::null_mut();
+    capture.restore_bitmap();
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -94,8 +65,8 @@ pub fn capture_client(window: &gpui::Window) -> anyhow::Result<Raster> {
     ensure!(
         unsafe {
             GetDIBits(
-                capture.memory,
-                capture.bitmap,
+                capture.memory.0,
+                capture.bitmap.0,
                 0,
                 height as u32,
                 rgba.as_mut_ptr().cast(),

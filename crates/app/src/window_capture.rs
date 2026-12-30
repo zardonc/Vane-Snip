@@ -1,4 +1,5 @@
 //! Win32 acquisition adapter. DWM coordinates stay in physical pixels throughout.
+use crate::native::CaptureDc;
 use anyhow::ensure;
 use std::{
     mem::size_of,
@@ -184,30 +185,6 @@ impl WindowAcquirer for NativeWindowAcquirer {
     }
 }
 
-struct CaptureDc {
-    screen: HDC,
-    memory: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-}
-impl Drop for CaptureDc {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.previous.is_null() {
-                SelectObject(self.memory, self.previous);
-            }
-            if !self.bitmap.is_null() {
-                DeleteObject(self.bitmap);
-            }
-            if !self.memory.is_null() {
-                DeleteDC(self.memory);
-            }
-            if !self.screen.is_null() {
-                ReleaseDC(ptr::null_mut(), self.screen);
-            }
-        }
-    }
-}
 fn print_window(target: &WindowTarget) -> anyhow::Result<Frame> {
     let _physical = crate::native::PhysicalCoordinates::enter()?;
     let handle = target.id as HWND;
@@ -223,16 +200,14 @@ fn print_window(target: &WindowTarget) -> anyhow::Result<Frame> {
     let width: u32 = (outer.right - outer.left).try_into()?;
     let height: u32 = (outer.bottom - outer.top).try_into()?;
     let bytes = pixel_bytes(width, height)?;
-    let mut dc = CaptureDc {
-        screen: unsafe { GetDC(ptr::null_mut()) },
-        memory: ptr::null_mut(),
-        bitmap: ptr::null_mut(),
-        previous: ptr::null_mut(),
-    };
-    ensure!(!dc.screen.is_null(), "Cannot acquire screen device context");
-    dc.memory = unsafe { CreateCompatibleDC(dc.screen) };
+    let mut dc = CaptureDc::new();
     ensure!(
-        !dc.memory.is_null(),
+        !dc.screen.0.is_null(),
+        "Cannot acquire screen device context"
+    );
+    dc.memory.0 = unsafe { CreateCompatibleDC(dc.screen.0) };
+    ensure!(
+        !dc.memory.0.is_null(),
         "Cannot allocate window device context"
     );
     let info = BITMAPINFO {
@@ -248,9 +223,9 @@ fn print_window(target: &WindowTarget) -> anyhow::Result<Frame> {
         ..unsafe { std::mem::zeroed() }
     };
     let mut pixels = ptr::null_mut();
-    dc.bitmap = unsafe {
+    dc.bitmap.0 = unsafe {
         CreateDIBSection(
-            dc.screen,
+            dc.screen.0,
             &info,
             DIB_RGB_COLORS,
             &mut pixels,
@@ -259,17 +234,17 @@ fn print_window(target: &WindowTarget) -> anyhow::Result<Frame> {
         )
     };
     ensure!(
-        !dc.bitmap.is_null() && !pixels.is_null(),
+        !dc.bitmap.0.is_null() && !pixels.is_null(),
         "Cannot allocate window buffer"
     );
     unsafe { ptr::write_bytes(pixels.cast::<u8>(), 0, bytes) };
-    dc.previous = unsafe { SelectObject(dc.memory, dc.bitmap) };
+    let previous = dc.select_bitmap();
     ensure!(
-        !dc.previous.is_null() && dc.previous as isize != -1,
+        !previous.is_null() && previous as isize != -1,
         "Cannot select window bitmap"
     );
     ensure!(
-        unsafe { PrintWindow(handle, dc.memory, PW_RENDERFULLCONTENT) } != 0,
+        unsafe { PrintWindow(handle, dc.memory.0, PW_RENDERFULLCONTENT) } != 0,
         "Application does not support direct window capture"
     );
     unsafe { GdiFlush() };

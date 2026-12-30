@@ -163,22 +163,62 @@ pub fn freeze_desktop() -> anyhow::Result<Vec<Frame>> {
         .collect()
 }
 
-struct ScreenDc(HDC);
+pub(crate) struct ScreenDc(pub(crate) HDC);
 impl Drop for ScreenDc {
     fn drop(&mut self) {
-        unsafe { ReleaseDC(ptr::null_mut(), self.0) };
+        if !self.0.is_null() {
+            unsafe { ReleaseDC(ptr::null_mut(), self.0) };
+        }
     }
 }
-struct MemoryDc(HDC);
+pub(crate) struct MemoryDc(pub(crate) HDC);
 impl Drop for MemoryDc {
     fn drop(&mut self) {
-        unsafe { DeleteDC(self.0) };
+        if !self.0.is_null() {
+            unsafe { DeleteDC(self.0) };
+        }
     }
 }
-struct Bitmap(HBITMAP);
+pub(crate) struct Bitmap(pub(crate) HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
-        unsafe { DeleteObject(self.0) };
+        if !self.0.is_null() {
+            unsafe { DeleteObject(self.0) };
+        }
+    }
+}
+
+/// Owns capture resources during both partial setup and pixel acquisition.
+pub(crate) struct CaptureDc {
+    // After restoring the selected object, fields drop in this order.
+    pub(crate) bitmap: Bitmap,
+    pub(crate) memory: MemoryDc,
+    pub(crate) screen: ScreenDc,
+    previous: HGDIOBJ,
+}
+impl CaptureDc {
+    pub(crate) fn new() -> Self {
+        Self {
+            bitmap: Bitmap(ptr::null_mut()),
+            memory: MemoryDc(ptr::null_mut()),
+            screen: ScreenDc(unsafe { GetDC(ptr::null_mut()) }),
+            previous: ptr::null_mut(),
+        }
+    }
+    pub(crate) fn select_bitmap(&mut self) -> HGDIOBJ {
+        self.previous = unsafe { SelectObject(self.memory.0, self.bitmap.0) };
+        self.previous
+    }
+    pub(crate) fn restore_bitmap(&mut self) {
+        if !self.previous.is_null() && self.previous as isize != -1 {
+            unsafe { SelectObject(self.memory.0, self.previous) };
+        }
+        self.previous = ptr::null_mut();
+    }
+}
+impl Drop for CaptureDc {
+    fn drop(&mut self) {
+        self.restore_bitmap();
     }
 }
 fn capture_frame(bounds: PhysicalRect) -> anyhow::Result<Frame> {

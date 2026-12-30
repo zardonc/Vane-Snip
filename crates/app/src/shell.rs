@@ -5,7 +5,7 @@ use crate::{
 };
 #[cfg(test)]
 use gpui::Anchor;
-use gpui::{Context, Subscription, Task, Window, WindowAppearance, div, prelude::*, px, rgb};
+use gpui::{Context, Subscription, Task, Window, div, prelude::*, px, rgb};
 #[cfg(test)]
 use gpui_kit::component::button::DropdownButton;
 use gpui_kit::component::{
@@ -163,14 +163,14 @@ impl Shell {
     pub(crate) fn text(&self, key: &'static str) -> String {
         self.catalog.text(self.locale(), key).into()
     }
+    pub(crate) fn catalog_error(&self, error: &anyhow::Error) -> String {
+        self.catalog.error(self.locale(), error)
+    }
     pub(crate) fn appearance(&self, window: &Window) -> Appearance {
-        let system = match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
-            _ => Appearance::Light,
-        };
-        self.theme.resolve(system)
+        crate::appearance::resolve(self.theme, window)
     }
     fn apply_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(crate::appearance::LiveTheme(self.theme));
         let mode = match self.appearance(window) {
             Appearance::Light => ThemeMode::Light,
             Appearance::Dark => ThemeMode::Dark,
@@ -301,8 +301,8 @@ impl Shell {
             .map_or(0, |state| state.borrow().windows.len())
     }
     fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path =
-            native::hwnd(window).and_then(|owner| crate::recognition_input::choose(owner as usize));
+        let path = native::hwnd(window)
+            .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()));
         match path {
             Ok(Some(path)) => {
                 let image = self

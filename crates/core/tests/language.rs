@@ -30,3 +30,60 @@ fn image_replacement_confirmation_is_available_in_both_languages() {
         "Replace this existing image?"
     );
 }
+#[test]
+fn invalid_global_key_feedback_uses_the_active_catalog() {
+    use vane_core::hotkeys::{KeyModifiers, Shortcut, ShortcutAction};
+    use vane_core::i18n::{Catalog, Locale};
+    let error = Shortcut::record("A", KeyModifiers::default(), ShortcutAction::Region).unwrap_err();
+    let catalog = Catalog::bundled();
+    assert_eq!(
+        catalog.error(Locale::Chinese, &error),
+        "全局快捷键需要 Ctrl、Alt 或 Win，PrintScreen 和 F1–F12 除外。"
+    );
+    assert_eq!(
+        catalog.error(Locale::English, &error),
+        "Global shortcuts require Ctrl, Alt or Win, except PrintScreen and F1–F12."
+    );
+}
+
+#[test]
+fn modifier_only_keys_and_relative_save_folder_have_bilingual_feedback() {
+    use vane_core::{
+        config::SettingsDatabase,
+        hotkeys::{KeyModifiers, Shortcut, ShortcutAction},
+        i18n::{Catalog, Locale},
+        settings::SettingsService,
+    };
+    let catalog = Catalog::bundled();
+    let error = Shortcut::record(
+        "Ctrl",
+        KeyModifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        ShortcutAction::Region,
+    )
+    .unwrap_err();
+    assert_eq!(
+        catalog.error(Locale::Chinese, &error),
+        "请按下一个支持的按键；不能只使用修饰键。"
+    );
+    assert_eq!(
+        catalog.error(Locale::English, &error),
+        "Press one supported key; modifier-only shortcuts are invalid."
+    );
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = SettingsService::new(SettingsDatabase::open(root.path()).unwrap()).unwrap();
+    let error = settings
+        .save_directory("relative/folder".into())
+        .unwrap_err();
+    assert_eq!(
+        catalog.error(Locale::Chinese, &error),
+        "请选择绝对路径的保存目录。"
+    );
+    assert_eq!(
+        catalog.error(Locale::English, &error),
+        "Choose an absolute save folder."
+    );
+    assert_eq!(settings.current().save_directory, None);
+}

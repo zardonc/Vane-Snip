@@ -36,5 +36,12 @@
   "global_keys": "Global shortcuts", "capture_keys": "Inside the capture overlay",
   "key_region": "Region capture", "key_fullscreen": "Fullscreen capture", "key_window": "Window capture",
   "recording_keys": "Press keys · Esc cancels", "unbound": "Click to record", "restore_default": "Default", "clear": "Clear",
-  "key_conflict": "Shortcut conflict", "pin_settings": "Pin settings", "settings_pinned": "Settings pinned"
+  "key_conflict": "Shortcut conflict", "pin_settings": "Pin settings", "settings_pinned": "Settings pinned",
+  "error_supported_key": "Press one supported key; modifier-only shortcuts are invalid.",
+  "error_global_modifiers": "Global shortcuts require Ctrl, Alt or Win, except PrintScreen and F1–F12.",
+  "error_absolute_directory": "Choose an absolute save folder.",
+  "error_duplicate_key": "{key} is already assigned to {action}.",
+  "error_unavailable_key": "{key} could not be registered. Windows or another application may be using it.",
+  "error_details": "System details", "image_filter": "Images",
+  "editor_styles": "Style", "editor_more": "More", "editor_fit": "Fit image"
 }

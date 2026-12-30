@@ -1,4 +1,5 @@
 //! Global and in-capture key bindings, independent of the host's keyboard API.
+use crate::feedback::Feedback;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -50,7 +51,11 @@ impl<R: HotkeyRegistration> HotkeyRegistry<R> {
                 .iter()
                 .find(|(other, active)| *other != action && active == key)
             {
-                anyhow::bail!("{key} conflicts with application action {other:?}");
+                return Err(Feedback::DuplicateKey {
+                    key: key.to_string(),
+                    action: *other,
+                }
+                .into());
             }
         }
         let previous = self.active(action).cloned();
@@ -58,7 +63,12 @@ impl<R: HotkeyRegistration> HotkeyRegistry<R> {
             return persist();
         }
         if let Some(key) = &key {
-            self.adapter.register(key)?;
+            self.adapter
+                .register(key)
+                .map_err(|error| Feedback::UnavailableKey {
+                    key: key.to_string(),
+                    details: error.to_string(),
+                })?;
         }
         if let Err(error) = persist() {
             if let Some(key) = &key {
@@ -176,14 +186,13 @@ impl Shortcut {
             {
                 lower.to_ascii_uppercase()
             }
-            _ => anyhow::bail!("Press one supported key; modifier-only bindings are invalid"),
+            _ => return Err(Feedback::UnsupportedKey.into()),
         };
         let single =
             canonical == "PrintScreen" || canonical.starts_with('F') && canonical.len() > 1;
-        anyhow::ensure!(
-            !action.is_global() || modifiers.ctrl || modifiers.alt || modifiers.win || single,
-            "Global bindings require Ctrl, Alt or Win, except PrintScreen and F1–F12"
-        );
+        if action.is_global() && !(modifiers.ctrl || modifiers.alt || modifiers.win || single) {
+            return Err(Feedback::GlobalModifiers.into());
+        }
         Ok(Self {
             key: canonical,
             modifiers,

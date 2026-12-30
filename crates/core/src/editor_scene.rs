@@ -2,10 +2,25 @@
 use crate::ports::Raster;
 use anyhow::{Context, ensure};
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
+use std::cell::RefCell;
 use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
     PremultipliedColorU8, Rect, Stroke, Transform,
 };
+
+thread_local! {
+    static TEXT_LAYOUT: RefCell<RasterExport> = RefCell::new(RasterExport::default());
+}
+
+#[derive(Clone, Debug)]
+struct TextBoundsCache {
+    text: String,
+    font: String,
+    font_size: f32,
+    wrap_width: f32,
+    height: f32,
+    carets: Vec<(usize, Point)>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
@@ -87,13 +102,23 @@ impl Style {
         self
     }
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Node {
     pub id: u64,
     pub tool: Tool,
     pub points: Vec<Point>,
     pub style: Style,
     pub text: String,
+    text_bounds: RefCell<Option<TextBoundsCache>>,
+}
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.tool == other.tool
+            && self.points == other.points
+            && self.style == other.style
+            && self.text == other.text
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneBounds {
@@ -132,6 +157,54 @@ impl SceneBounds {
 }
 impl Node {
     pub fn bounds(&self) -> SceneBounds {
+        let mut bounds = self.box_bounds();
+        if self.tool == Tool::Text {
+            bounds.height = self.with_text_layout(|layout| layout.height);
+        }
+        bounds
+    }
+    pub fn text_carets(&self) -> Vec<(usize, Point)> {
+        let origin = self.box_bounds();
+        self.with_text_layout(|layout| {
+            layout
+                .carets
+                .iter()
+                .map(|(i, p)| {
+                    (
+                        *i,
+                        Point {
+                            x: origin.x + p.x,
+                            y: origin.y + p.y,
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+    fn with_text_layout<T>(&self, read: impl FnOnce(&TextBoundsCache) -> T) -> T {
+        let width = self.box_bounds().width;
+        let mut cache = self.text_bounds.borrow_mut();
+        if !cache.as_ref().is_some_and(|c| {
+            c.text == self.text
+                && c.font == self.style.font
+                && c.font_size == self.style.font_size
+                && c.wrap_width == width
+        }) {
+            let (height, carets) =
+                TEXT_LAYOUT.with(|renderer| renderer.borrow_mut().layout_text(self));
+            *cache = Some(TextBoundsCache {
+                text: self.text.clone(),
+                font: self.style.font.clone(),
+                font_size: self.style.font_size,
+                wrap_width: width,
+                height,
+                carets,
+            });
+        }
+        read(cache.as_ref().unwrap())
+    }
+    // The two points retain the explicit wrap width independently of occupied height.
+    fn box_bounds(&self) -> SceneBounds {
         let mut min = Point {
             x: f32::INFINITY,
             y: f32::INFINITY,
@@ -187,6 +260,7 @@ impl EditorScene {
             points,
             style: style.normalized(),
             text,
+            text_bounds: RefCell::new(None),
         });
         id
     }
@@ -252,12 +326,20 @@ impl EditorScene {
                 width: (to.x - opposite.x).abs().max(1.),
                 height: (to.y - opposite.y).abs().max(1.),
             };
+            if n.tool == Tool::Text {
+                n.points = vec![
+                    Point { x: new.x, y: new.y },
+                    Point {
+                        x: new.x + new.width,
+                        y: new.y + new.height,
+                    },
+                ];
+                n.style.font_size = (n.style.font_size * new.height / old.height).clamp(8., 240.);
+                return;
+            }
             for p in &mut n.points {
                 p.x = new.x + (p.x - old.x) / old.width * new.width;
                 p.y = new.y + (p.y - old.y) / old.height * new.height;
-            }
-            if n.tool == Tool::Text {
-                n.style.font_size = (n.style.font_size * new.height / old.height).clamp(8., 240.);
             }
         }
     }
@@ -468,7 +550,7 @@ impl RasterExport {
         })
     }
     fn text_buffer(&mut self, node: &Node) -> Buffer {
-        let bounds = node.bounds();
+        let bounds = node.box_bounds();
         let fonts = self.fonts();
         let mut buffer = Buffer::new(
             fonts,
@@ -487,8 +569,12 @@ impl RasterExport {
     }
     /// UTF-8 byte caret locations from the same shaping used for export.
     pub fn text_carets(&mut self, node: &Node) -> Vec<(usize, Point)> {
+        node.text_carets()
+    }
+    fn layout_text(&mut self, node: &Node) -> (f32, Vec<(usize, Point)>) {
         let buffer = self.text_buffer(node);
-        let origin = node.bounds();
+        let origin = SceneBounds::default();
+        let mut height = node.style.font_size * 1.25;
         let mut carets = vec![(
             0,
             Point {
@@ -498,11 +584,23 @@ impl RasterExport {
         )];
         let lines: Vec<_> = node.text.split('\n').collect();
         for run in buffer.layout_runs() {
+            height = height.max(run.line_top + run.line_height);
             let offset = lines
                 .iter()
                 .take(run.line_i)
                 .map(|s| s.len() + 1)
                 .sum::<usize>();
+            // Hard newlines have no glyph. Empty logical lines still have a layout run,
+            // whose metrics place insertion (including trailing Enter) on that line.
+            if run.glyphs.is_empty() {
+                carets.push((
+                    offset,
+                    Point {
+                        x: origin.x,
+                        y: origin.y + run.line_top,
+                    },
+                ));
+            }
             for glyph in run.glyphs {
                 carets.push((
                     offset + glyph.start,
@@ -520,7 +618,7 @@ impl RasterExport {
                 ));
             }
         }
-        carets
+        (height, carets)
     }
     fn draw_text(&mut self, pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
         let bounds = node.bounds();
@@ -611,19 +709,13 @@ fn draw_vector(pixmap: &mut Pixmap, node: &Node) -> anyhow::Result<()> {
     } else {
         pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
-    if node.tool == Tool::Arrow && node.points.len() >= 2 {
-        let a = node.points[0];
-        let b = node.points[1];
-        let angle = (b.y - a.y).atan2(b.x - a.x);
-        let length = (node.style.width * 4.).max(12.).min(a.distance(b) * 0.6);
+    if node.tool == Tool::Arrow
+        && let Some([tip, left, right]) = arrow_head(node)
+    {
         let mut head = PathBuilder::new();
-        head.move_to(b.x, b.y);
-        for sign in [-1., 1.] {
-            head.line_to(
-                b.x - length * (angle + sign * 0.5).cos(),
-                b.y - length * (angle + sign * 0.5).sin(),
-            );
-        }
+        head.move_to(tip.x, tip.y);
+        head.line_to(left.x, left.y);
+        head.line_to(right.x, right.y);
         head.close();
         if let Some(head) = head.finish() {
             pixmap.fill_path(

@@ -19,7 +19,7 @@ use vane_core::{
     i18n::{Catalog, Locale},
     ports::Raster,
     runtime::Background,
-    theme::{Appearance, Palette},
+    theme::Palette,
 };
 
 gpui::actions!(
@@ -231,6 +231,7 @@ pub struct Editor {
     fonts: Vec<String>,
     pub(super) carets: Vec<(usize, Point)>,
     ignore_annotations: bool,
+    show_styles: bool,
 }
 impl Editor {
     fn new(
@@ -243,6 +244,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -287,6 +292,7 @@ impl Editor {
             fonts: vec!["Segoe UI".into()],
             carets: Vec::new(),
             ignore_annotations: false,
+            show_styles: false,
         };
         view.discover_fonts(cx);
         view
@@ -312,6 +318,7 @@ impl Editor {
                 self.busy = false;
                 self.error = None;
                 self.zoom_adjust = 1.;
+                self.show_styles = false;
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -342,6 +349,12 @@ impl Editor {
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         self.error = None;
+        self.carets = self
+            .editing
+            .as_ref()
+            .and_then(|e| self.document.scene.node(e.id))
+            .map(|node| node.text_carets())
+            .unwrap_or_default();
         self.render_preview(cx);
         cx.notify();
     }
@@ -792,6 +805,19 @@ pub fn smoke(background: Rc<Background>, locale: Locale, cx: &mut App) -> Task<a
         eprintln!("Native color ROI {pen_left}..{pen_right}, {pen_top}..{pen_bottom}; stage {stage:?}; scale {scale}, zoom {zoom}");
         anyhow::ensure!(capture.rgba.as_chunks::<4>().0.iter().enumerate().any(|(i,p)|{let x=(i%capture.width as usize)as f32;let y=(i/capture.width as usize)as f32;x>=pen_left&&x<=pen_right&&y>=pen_top&&y<=pen_bottom&&p[0].abs_diff(32)<=2&&p[1].abs_diff(126)<=2&&p[2].abs_diff(235)<=2}),"Native canvas changed blue pen into another color");
         anyhow::ensure!(capture.rgba.as_chunks::<4>().0.iter().take(capture.width as usize*(52.*scale).ceil() as usize).any(|p|p[0].abs_diff(41)<=2&&p[1].abs_diff(204)<=2&&p[2].abs_diff(87)<=2),"Native editor header primary capsule did not paint action green");
+        for (name, preference) in [("light", vane_core::theme::ThemePreference::Light), ("dark", vane_core::theme::ThemePreference::Dark), ("system", vane_core::theme::ThemePreference::System)] {
+            cx.update(|cx| cx.set_global(crate::appearance::LiveTheme(preference)));
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let (capture, scale, system) = cx.update(|cx| handle.update(cx, |_, window, _| {
+                crate::editor_native::capture_client(window).map(|capture| (capture, window.scale_factor(), window.appearance()))
+            }))??;
+            let dark = preference == vane_core::theme::ThemePreference::Dark || preference == vane_core::theme::ThemePreference::System && matches!(system, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+            let expected = if dark { [16, 18, 20] } else { [255, 255, 255] };
+            let pixels = capture.width as usize * (52. * scale).floor() as usize;
+            anyhow::ensure!(capture.rgba.as_chunks::<4>().0.iter().take(pixels).filter(|p| p[..3].iter().zip(expected).all(|(a,b)| a.abs_diff(b) <= 2)).count() > pixels / 4, "Native editor {name} header did not follow the shared preference");
+            output::save(&capture, std::path::Path::new(&format!("target/implementation-evidence/editor-theme-{name}.png")))?;
+            eprintln!("Native editor theme {name} passed; actual system {system:?}");
+        }
         let frame_bounds = vane_core::capture::PhysicalRect::new(0, 0, 600, 400)?;
         let frame = vane_core::capture::Frame::new(frame_bounds, [17,101,231,255].repeat(600*400).into())?;
         let overlays = cx.update(|cx| crate::overlay::launch_with_options(vec![frame],background.clone(),locale,crate::overlay::CaptureOptions::default(),cx)).await?;
@@ -819,20 +845,15 @@ fn editor_button(
     id: &'static str,
     label: impl Into<gpui::SharedString>,
     active: bool,
+    palette: Palette,
     cx: &App,
 ) -> gpui_kit::component::button::Button {
-    let button = pill(
-        id,
-        label,
-        false,
-        Palette::for_appearance(Appearance::Light),
-        cx,
-    );
+    let button = pill(id, label, false, palette, cx);
     if active {
-        button.bg(rgb(0)).custom(
+        button.bg(rgb(palette.active_tab)).custom(
             gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                .color(rgb(0).into())
-                .foreground(rgb(0xffffff).into())
+                .color(rgb(palette.active_tab).into())
+                .foreground(rgb(palette.active_ink).into())
                 .hover(rgb(0x202020).into())
                 .active(rgb(0x202020).into())
                 .shadow(false),
@@ -842,19 +863,24 @@ fn editor_button(
     }
 }
 impl Editor {
-    fn styles_bar(&self, cx: &Context<Self>) -> gpui::Div {
-        use gpui_kit::component::{button::Button, menu::PopupMenuItem};
+    fn styles_bar(&self, palette: Palette, cx: &Context<Self>) -> gpui::Div {
+        use gpui_kit::component::{
+            button::Button,
+            menu::{DropdownMenu, PopupMenuItem},
+        };
         let style = &self.styles[self.tool.index()];
         let mut bar = div()
+            .debug_selector(|| "editor-style-popover".into())
+            .occlude()
             .flex()
             .items_center()
             .gap_1()
             .px_3()
             .py_2()
             .rounded_full()
-            .bg(rgb(0xffffff))
+            .bg(rgb(palette.canvas))
             .border_1()
-            .border_color(rgb(0xe4e4e4))
+            .border_color(rgb(palette.border))
             .shadow_md();
         if self.tool != Tool::Redact {
             for (index, color) in [
@@ -886,7 +912,7 @@ impl Editor {
         ) {
             bar = bar
                 .child(
-                    editor_button("width-less", "−", false, cx)
+                    editor_button("width-less", "−", false, palette, cx)
                         .on_click(cx.listener(|v, _, _, cx| v.style_change(|s| s.width -= 1., cx))),
                 )
                 .child(div().text_sm().child(format!(
@@ -895,14 +921,14 @@ impl Editor {
                     style.width
                 )))
                 .child(
-                    editor_button("width-more", "+", false, cx)
+                    editor_button("width-more", "+", false, palette, cx)
                         .on_click(cx.listener(|v, _, _, cx| v.style_change(|s| s.width += 1., cx))),
                 );
         }
         if self.tool == Tool::Highlighter {
             bar = bar
                 .child(
-                    editor_button("opacity-less", "−", false, cx).on_click(
+                    editor_button("opacity-less", "−", false, palette, cx).on_click(
                         cx.listener(|v, _, _, cx| v.style_change(|s| s.opacity -= 0.05, cx)),
                     ),
                 )
@@ -911,17 +937,18 @@ impl Editor {
                         .text_sm()
                         .child(format!("{:.0}%", style.opacity * 100.)),
                 )
-                .child(editor_button("opacity-more", "+", false, cx).on_click(
-                    cx.listener(|v, _, _, cx| v.style_change(|s| s.opacity += 0.05, cx)),
-                ));
+                .child(
+                    editor_button("opacity-more", "+", false, palette, cx).on_click(
+                        cx.listener(|v, _, _, cx| v.style_change(|s| s.opacity += 0.05, cx)),
+                    ),
+                );
         }
         if self.tool == Tool::Text {
             let families = self.fonts.clone();
             let weak = cx.weak_entity();
             bar = bar
                 .child(
-                    DropdownButton::new("editor-font-dropdown")
-                        .button(editor_button("editor-font", style.font.clone(), false, cx))
+                    editor_button("editor-font", style.font.clone(), false, palette, cx)
                         .dropdown_menu(move |mut menu, _, _| {
                             menu = menu.scrollable(true).max_h(px(320.));
                             for font in &families {
@@ -939,14 +966,16 @@ impl Editor {
                         }),
                 )
                 .child(
-                    editor_button("font-less", "−", false, cx).on_click(
+                    editor_button("font-less", "−", false, palette, cx).on_click(
                         cx.listener(|v, _, _, cx| v.style_change(|s| s.font_size -= 2., cx)),
                     ),
                 )
                 .child(div().text_sm().child(format!("{:.0}px", style.font_size)))
-                .child(editor_button("font-more", "+", false, cx).on_click(
-                    cx.listener(|v, _, _, cx| v.style_change(|s| s.font_size += 2., cx)),
-                ));
+                .child(
+                    editor_button("font-more", "+", false, palette, cx).on_click(
+                        cx.listener(|v, _, _, cx| v.style_change(|s| s.font_size += 2., cx)),
+                    ),
+                );
         }
         if self.tool == Tool::Redact {
             bar = bar
@@ -955,6 +984,7 @@ impl Editor {
                         "mosaic-mode",
                         self.text("editor_mosaic"),
                         style.filter == Filter::Mosaic,
+                        palette,
                         cx,
                     )
                     .on_click(
@@ -968,6 +998,7 @@ impl Editor {
                         "blur-mode",
                         self.text("editor_blur"),
                         style.filter == Filter::Blur,
+                        palette,
                         cx,
                     )
                     .on_click(
@@ -981,7 +1012,7 @@ impl Editor {
             };
             bar = bar
                 .child(
-                    editor_button("filter-less", "−", false, cx).on_click(cx.listener(
+                    editor_button("filter-less", "−", false, palette, cx).on_click(cx.listener(
                         |v, _, _, cx| {
                             v.style_change(
                                 |s| {
@@ -1006,7 +1037,7 @@ impl Editor {
                     value
                 )))
                 .child(
-                    editor_button("filter-more", "+", false, cx).on_click(cx.listener(
+                    editor_button("filter-more", "+", false, palette, cx).on_click(cx.listener(
                         |v, _, _, cx| {
                             v.style_change(
                                 |s| {
@@ -1027,17 +1058,17 @@ impl Editor {
 }
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::menu::PopupMenuItem;
+        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
         let viewport = window.viewport_size();
         let fit = ((f32::from(viewport.width) - 80.) / self.source.width as f32)
-            .min((f32::from(viewport.height) - 280.) / self.source.height as f32)
+            .min((f32::from(viewport.height) - 180.) / self.source.height as f32)
             .max(0.01);
         self.zoom = (fit * self.zoom_adjust).max(0.01);
         let zoom = self.zoom;
         let canvas_width = self.source.width as f32 * zoom;
         let canvas_height = self.source.height as f32 * zoom;
         let pinned = cx.global::<Editors>().lifecycle.is_pinned(self.id);
-        let palette = Palette::for_appearance(Appearance::Light);
+        let palette = crate::appearance::palette(window, cx);
         let weak = cx.weak_entity();
         let menu_weak = weak.clone();
         let ignore = self.ignore_annotations;
@@ -1093,9 +1124,9 @@ impl Render for Editor {
             .items_center()
             .justify_between()
             .px_4()
-            .bg(rgb(0xffffff))
+            .bg(rgb(palette.canvas))
             .border_b_1()
-            .border_color(rgb(0xe4e4e4))
+            .border_color(rgb(palette.border))
             .child(
                 div()
                     .flex()
@@ -1111,9 +1142,9 @@ impl Render for Editor {
                         div()
                             .text_sm()
                             .text_color(rgb(if self.document.scene.has_redaction() {
-                                0x1a7a3a
+                                palette.sage_ink
                             } else {
-                                0x666666
+                                palette.muted
                             }))
                             .child(self.text(if self.document.scene.has_redaction() {
                                 "editor_sanitized"
@@ -1136,6 +1167,7 @@ impl Render for Editor {
                                 "editor_pin"
                             }),
                             pinned,
+                            palette,
                             cx,
                         )
                         .on_click(cx.listener(|v, _, w, cx| v.pin(w, cx))),
@@ -1158,7 +1190,7 @@ impl Render for Editor {
             );
         let grid = canvas(
             |_, _, _| {},
-            |bounds, _, window, _| {
+            move |bounds, _, window, _| {
                 let width = f32::from(bounds.size.width);
                 let height = f32::from(bounds.size.height);
                 let mut path = gpui::PathBuilder::stroke(px(0.6));
@@ -1170,7 +1202,7 @@ impl Render for Editor {
                     path.line_to(bounds.origin + point(px(x - height * 1.732), px(height)));
                 }
                 if let Ok(path) = path.build() {
-                    window.paint_path(path, rgb(0xebe8e5));
+                    window.paint_path(path, rgb(palette.grid));
                 }
             },
         )
@@ -1185,7 +1217,7 @@ impl Render for Editor {
             .flex_shrink_0()
             .w(px(canvas_width))
             .h(px(canvas_height))
-            .bg(rgb(0xffffff))
+            .bg(rgb(palette.canvas))
             .shadow_lg()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1234,7 +1266,7 @@ impl Render for Editor {
                                         bounds.origin + point(px(pos.x * zoom), px(pos.y * zoom)),
                                         gpui::size(px(1.), px(h * zoom)),
                                     ),
-                                    rgb(0),
+                                    rgb(palette.ink),
                                 ));
                             }
                         }
@@ -1268,21 +1300,24 @@ impl Render for Editor {
                         .left(px(p.x * zoom - 4.))
                         .top(px(p.y * zoom - 4.))
                         .size(px(8.))
-                        .bg(rgb(0xffffff))
+                        .bg(rgb(palette.canvas))
                         .border_1()
                         .border_color(rgb(0x207eeb)),
                 );
             }
         }
         let mut dock = div()
+            .debug_selector(|| "editor-tool-dock".into())
+            .occlude()
+            .relative()
             .flex()
             .items_center()
             .gap_1()
             .p_2()
             .rounded_full()
-            .bg(rgb(0xffffff))
+            .bg(rgb(palette.canvas))
             .border_1()
-            .border_color(rgb(0xe4e4e4))
+            .border_color(rgb(palette.border))
             .shadow_lg();
         for (tool, id, key) in [
             (Tool::Rectangle, "tool-rectangle", "editor_rectangle"),
@@ -1293,17 +1328,24 @@ impl Render for Editor {
             (Tool::Redact, "tool-redact", "editor_redact"),
         ] {
             dock = dock.child(
-                editor_button(id, self.text(key), self.tool == tool, cx)
+                editor_button(id, self.text(key), self.tool == tool, palette, cx)
                     .disabled(self.busy)
                     .on_click(cx.listener(move |v, _, w, cx| v.choose_tool(tool, w, cx))),
             );
         }
+        let zoom_view = weak.clone();
+        let more_view = weak.clone();
+        let delete_label = self.text("editor_delete");
+        let clear_label = self.text("editor_clear");
+        let can_delete = self.selected.is_some() && self.editing.is_none();
+        let can_clear = !self.document.scene.nodes.is_empty();
+        let zoom_label = self.text("editor_fit");
         let actions = div()
             .flex()
             .items_center()
             .gap_1()
             .child(
-                editor_button("editor-undo", "↶", false, cx)
+                editor_button("editor-undo", "↶", false, palette, cx)
                     .disabled(!self.document.can_undo())
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.finish_text(w, cx);
@@ -1313,7 +1355,7 @@ impl Render for Editor {
                     })),
             )
             .child(
-                editor_button("editor-redo", "↷", false, cx)
+                editor_button("editor-redo", "↷", false, palette, cx)
                     .disabled(!self.document.can_redo())
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.finish_text(w, cx);
@@ -1323,70 +1365,120 @@ impl Render for Editor {
                     })),
             )
             .child(
-                editor_button("editor-delete", self.text("editor_delete"), false, cx)
-                    .disabled(self.selected.is_none() || self.editing.is_some())
-                    .on_click(cx.listener(|v, _, w, cx| v.delete(w, cx))),
+                div().debug_selector(|| "editor-zoom-menu".into()).child(
+                    editor_button(
+                        "editor-zoom",
+                        format!("{:.0}% ▾", self.zoom * window.scale_factor() * 100.),
+                        false,
+                        palette,
+                        cx,
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let out = zoom_view.clone();
+                        let fit = zoom_view.clone();
+                        let zoom_in = zoom_view.clone();
+                        menu.item(PopupMenuItem::new("−").on_click(move |_, _, cx| {
+                            let _ = out.update(cx, |v, cx| {
+                                v.zoom_adjust = (v.zoom_adjust / 1.2).max(0.2);
+                                cx.notify();
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new(zoom_label.clone()).on_click(move |_, _, cx| {
+                                let _ = fit.update(cx, |v, cx| {
+                                    v.zoom_adjust = 1.;
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .item(PopupMenuItem::new("+").on_click(move |_, _, cx| {
+                            let _ = zoom_in.update(cx, |v, cx| {
+                                v.zoom_adjust = (v.zoom_adjust * 1.2).min(4.);
+                                cx.notify();
+                            });
+                        }))
+                    }),
+                ),
             )
             .child(
-                editor_button("editor-clear", self.text("editor_clear"), false, cx)
-                    .disabled(self.document.scene.nodes.is_empty())
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.finish_text(w, cx);
-                        v.document.edit(EditorScene::clear);
-                        v.selected = None;
-                        v.changed(cx);
-                    })),
-            )
-            .child(
-                editor_button("editor-zoom-out", "−", false, cx).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.zoom_adjust = (v.zoom_adjust / 1.2).max(0.2);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                editor_button(
-                    "editor-fit",
-                    format!("{:.0}%", self.zoom * window.scale_factor() * 100.),
-                    false,
-                    cx,
-                )
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.zoom_adjust = 1.;
-                    cx.notify();
-                })),
-            )
-            .child(
-                editor_button("editor-zoom-in", "+", false, cx).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.zoom_adjust = (v.zoom_adjust * 1.2).min(4.);
-                        cx.notify();
-                    },
-                )),
+                div().debug_selector(|| "editor-more-menu".into()).child(
+                    editor_button(
+                        "editor-more",
+                        format!("{} ▾", self.text("editor_more")),
+                        false,
+                        palette,
+                        cx,
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let delete = more_view.clone();
+                        let clear = more_view.clone();
+                        menu.item(
+                            PopupMenuItem::new(delete_label.clone())
+                                .disabled(!can_delete)
+                                .on_click(move |_, w, cx| {
+                                    let _ = delete.update(cx, |v, cx| v.delete(w, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(clear_label.clone())
+                                .disabled(!can_clear)
+                                .on_click(move |_, w, cx| {
+                                    let _ = clear.update(cx, |v, cx| {
+                                        v.finish_text(w, cx);
+                                        v.document.edit(EditorScene::clear);
+                                        v.selected = None;
+                                        v.changed(cx);
+                                    });
+                                }),
+                        )
+                    }),
+                ),
             );
+        dock = dock
+            .child(
+                div().debug_selector(|| "editor-style-toggle".into()).child(
+                    editor_button(
+                        "editor-styles",
+                        self.text("editor_styles"),
+                        self.show_styles,
+                        palette,
+                        cx,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.show_styles = !v.show_styles;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .child(actions)
+            .when(self.show_styles, |dock| {
+                dock.child(
+                    div()
+                        .absolute()
+                        .bottom(px(64.))
+                        .left_0()
+                        .child(self.styles_bar(palette, cx)),
+                )
+            });
         let bottom = div()
             .absolute()
             .bottom(px(16.))
             .w_full()
             .flex()
-            .flex_col()
             .items_center()
-            .gap_2()
-            .child(self.styles_bar(cx))
-            .child(dock)
-            .child(actions);
+            .justify_center()
+            .child(dock);
         let mut bench = div()
             .flex_1()
             .pt(px(16.))
-            .pb(px(180.))
+            .pb(px(80.))
             .min_h_0()
             .relative()
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0xf5f3f1))
+            .bg(rgb(palette.surface))
             .child(grid)
             .child(stage)
             .child(bottom);
@@ -1398,8 +1490,8 @@ impl Render for Editor {
                     .px_4()
                     .py_2()
                     .rounded_full()
-                    .bg(rgb(0xffede0))
-                    .text_color(rgb(0xb43414))
+                    .bg(rgb(palette.peach))
+                    .text_color(rgb(palette.peach_ink))
                     .child(error.clone()),
             );
         }
@@ -1412,8 +1504,9 @@ impl Render for Editor {
             .size_full()
             .flex()
             .flex_col()
+            .bg(rgb(palette.canvas))
             .font_family("Segoe UI")
-            .text_color(rgb(0))
+            .text_color(rgb(palette.ink))
             .track_focus(&self.focus)
             .key_context(text_context)
             .on_action(cx.listener(|v, _: &Undo, w, cx| {
@@ -1490,6 +1583,373 @@ impl Render for Editor {
 mod tests {
     use super::*;
     use gpui::Modifiers;
+    use gpui_kit::test::TestWindowExt;
+    fn editor_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<Editor>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut r = Editors::default();
+            r.lifecycle.open();
+            cx.set_global(r);
+            // Direct window construction needs the same Escape action installed by launch.
+            cx.bind_keys([KeyBinding::new("escape", FinishText, Some("TextEditing"))]);
+        });
+        let background = Rc::new(Background::new().unwrap());
+        cx.add_window_view(move |window, cx| {
+            let raster = Raster {
+                width: 800,
+                height: 400,
+                rgba: vec![255; 800 * 400 * 4],
+            };
+            let preview = image(&raster).unwrap();
+            Editor::new(1, raster, preview, background, Locale::English, window, cx)
+        })
+    }
+    #[gpui::test]
+    fn editor_styles_are_disclosed_on_request(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_window(cx);
+        assert!(
+            cx.debug_bounds("editor-style-popover").is_none(),
+            "styles must not form a permanent second toolbar"
+        );
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("editor-styles", cx);
+        });
+        assert!(cx.debug_bounds("editor-style-popover").is_some());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("width-more", cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.styles[Tool::Rectangle.index()].width, 5.)
+        });
+        cx.update(|window, cx| {
+            window.click("editor-styles", cx);
+        });
+        assert!(cx.debug_bounds("editor-style-popover").is_none());
+        let dock = cx.debug_bounds("editor-tool-dock").unwrap();
+        for selector in [
+            "editor-style-toggle",
+            "editor-zoom-menu",
+            "editor-more-menu",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(
+                bounds.top() >= dock.top() && bounds.bottom() <= dock.bottom(),
+                "controls share one dock row"
+            );
+        }
+    }
+    #[gpui::test]
+    fn dock_actions_preserve_selected_style_history_delete_clear_and_zoom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        for (id, tool) in [
+            ("tool-rectangle", Tool::Rectangle),
+            ("tool-arrow", Tool::Arrow),
+            ("tool-pen", Tool::Pen),
+            ("tool-highlighter", Tool::Highlighter),
+            ("tool-text", Tool::Text),
+            ("tool-redact", Tool::Redact),
+            ("tool-rectangle", Tool::Rectangle),
+        ] {
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                w.click(id, cx);
+            });
+            view.read_with(cx, |v, _| assert_eq!(v.tool, tool));
+        }
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        let start = stage.origin + point(px(100.), px(100.));
+        let end = start + point(px(120.), px(80.));
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.document.scene.nodes.len(), 1);
+            assert!(v.selected.is_some());
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("editor-styles", cx);
+        });
+        assert!(cx.debug_bounds("editor-style-popover").is_some());
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("width-more", cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.document.scene.nodes[0].style.width, 5.)
+        });
+        cx.update(|w, cx| w.click("editor-undo", cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.document.scene.nodes[0].style.width, 4.)
+        });
+        cx.update(|w, cx| w.click("editor-redo", cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.document.scene.nodes[0].style.width, 5.)
+        });
+        cx.update(|w, cx| w.click("editor-styles", cx));
+        cx.simulate_click(start + point(px(60.), px(40.)), Modifiers::default());
+        cx.update(|w, cx| w.click("editor-more", cx));
+        cx.simulate_keystrokes("home enter");
+        view.read_with(cx, |v, _| assert!(v.document.scene.nodes.is_empty()));
+        cx.update(|w, cx| w.click("editor-undo", cx));
+        cx.update(|w, cx| w.click("editor-more", cx));
+        cx.simulate_keystrokes("end enter");
+        view.read_with(cx, |v, _| assert!(v.document.scene.nodes.is_empty()));
+        cx.update(|w, cx| w.click("editor-undo", cx));
+        view.read_with(cx, |v, _| assert_eq!(v.document.scene.nodes.len(), 1));
+        cx.update(|w, cx| w.click("editor-zoom", cx));
+        cx.simulate_keystrokes("end enter");
+        view.read_with(cx, |v, _| assert!((v.zoom_adjust - 1.2).abs() < 0.001));
+        cx.update(|w, cx| w.click("editor-zoom", cx));
+        cx.simulate_keystrokes("home down enter");
+        view.read_with(cx, |v, _| assert_eq!(v.zoom_adjust, 1.));
+        cx.update(|w, cx| w.click("editor-zoom", cx));
+        cx.simulate_keystrokes("home enter");
+        view.read_with(cx, |v, _| assert!(v.zoom_adjust < 1.));
+    }
+    #[gpui::test]
+    fn multiline_text_can_move_reopen_and_caret_click_on_its_second_line(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.simulate_input("A\nB");
+        cx.simulate_keystrokes("escape");
+        let (id, origin, zoom) = view.read_with(cx, |v, _| {
+            let n = &v.document.scene.nodes[0];
+            (n.id, n.bounds(), v.zoom)
+        });
+        let second = stage.origin + point(px((origin.x + 6.) * zoom), px((origin.y + 45.) * zoom));
+        view.read_with(cx, |v, _| {
+            assert!(v.editing.is_none(), "Escape finished text before moving")
+        });
+        cx.simulate_mouse_move(second, None, Modifiers::default());
+        cx.simulate_mouse_down(second, MouseButton::Left, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert!(v.drag.is_some(), "second-line click starts a native drag")
+        });
+        let moved = second + point(px(20. * zoom), px(12. * zoom));
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.document.scene.nodes.len(), 1);
+            assert_eq!(v.selected, Some(id));
+            let b = v.document.scene.node(id).unwrap().bounds();
+            assert!(
+                (b.x - origin.x - 20.).abs() < 0.01 && (b.y - origin.y - 12.).abs() < 0.01,
+                "before={origin:?}, after={b:?}, zoom={zoom}, current={}, stage={:?}",
+                v.zoom,
+                v.stage
+            );
+        });
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: moved,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: moved,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.text, "A\nB")
+        });
+        let click = stage.origin + point(px((origin.x + 21.) * zoom), px((origin.y + 47.) * zoom));
+        cx.simulate_click(click, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.editing.as_ref().unwrap().buffer.selection, 2..2)
+        });
+    }
+    #[gpui::test]
+    fn empty_line_native_bounds_follow_current_utf16_selection(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let bounds = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(
+            bounds.origin + point(px(40.), px(30.)),
+            Modifiers::default(),
+        );
+        for (text, index, line) in [
+            ("A\n", 2, 1),
+            ("A\n\n", 3, 2),
+            ("\n", 1, 1),
+            ("\n\n", 2, 2),
+            ("A\n\nB", 2, 1),
+            ("你😀\n\n", 5, 2),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let length = v.text_length_utf16(window, cx).unwrap();
+                    v.replace_text_in_range(Some(0..length), text, window, cx);
+                    v.set_selected_text_range(index..index, window, cx);
+                    let actual = v
+                        .bounds_for_range(index..index, v.stage, window, cx)
+                        .unwrap();
+                    let n = v
+                        .document
+                        .scene
+                        .node(v.editing.as_ref().unwrap().id)
+                        .unwrap();
+                    let expected = v.stage.origin
+                        + point(
+                            px(n.bounds().x * v.zoom),
+                            px((n.bounds().y + 30. * line as f32) * v.zoom),
+                        );
+                    assert_eq!(
+                        actual.origin, expected,
+                        "current native bounds for {text:?}"
+                    );
+                    assert_eq!(
+                        v.character_index_for_point(expected, window, cx),
+                        Some(index)
+                    );
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let caret = view.update(cx, |v, cx| {
+                    v.bounds_for_range(index..index, v.stage, window, cx)
+                        .unwrap()
+                });
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                assert!(
+                    window.painted_quads().iter().any(|q| (q.bounds.origin.x.0
+                        - f32::from(caret.origin.x) * scale)
+                        .abs()
+                        < 0.01
+                        && (q.bounds.origin.y.0 - f32::from(caret.origin.y) * scale).abs() < 0.01
+                        && (q.bounds.size.width.0 - scale).abs() < 0.01),
+                    "the painted caret matches native input bounds"
+                );
+            });
+        }
+    }
+    #[gpui::test]
+    fn composition_on_empty_paragraph_preserves_utf16_and_native_bounds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        let (view, cx) = editor_window(cx);
+        cx.simulate_keystrokes("t");
+        let stage = cx.debug_bounds("editor-stage").unwrap();
+        cx.simulate_click(stage.origin + point(px(40.), px(30.)), Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.replace_text_in_range(None, "你😀\n\n", window, cx);
+                assert_eq!(
+                    v.text_for_range(1..3, &mut None, window, cx).as_deref(),
+                    Some("😀")
+                );
+                v.replace_and_mark_text_in_range(Some(5..5), "汉", Some(0..0), window, cx);
+                assert_eq!(v.marked_text_range(window, cx), Some(5..6));
+                assert_eq!(
+                    v.selected_text_range(false, window, cx).unwrap().range,
+                    5..5
+                );
+                let actual = v.bounds_for_range(5..5, v.stage, window, cx).unwrap();
+                let b = v
+                    .document
+                    .scene
+                    .node(v.editing.as_ref().unwrap().id)
+                    .unwrap()
+                    .bounds();
+                assert_eq!(
+                    actual.origin,
+                    v.stage.origin + point(px(b.x * v.zoom), px((b.y + 60.) * v.zoom))
+                );
+                v.unmark_text(window, cx);
+                v.set_selected_text_range(0..0, window, cx);
+                let back = v.bounds_for_range(0..0, v.stage, window, cx).unwrap();
+                assert_eq!(
+                    back.origin,
+                    v.stage.origin + point(px(b.x * v.zoom), px(b.y * v.zoom))
+                );
+            })
+        });
+    }
+    #[gpui::test]
+    fn independent_editor_tracks_forced_and_system_theme_changes(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = editor_window(cx);
+        use vane_core::theme::ThemePreference::{Dark, Light, System};
+        for preference in [Dark, Light, System, Dark, System, Light] {
+            cx.update(|_, cx| cx.set_global(crate::appearance::LiveTheme(preference)));
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                let quads = w.painted_quads();
+                let dark = preference == Dark
+                    || preference == System
+                        && matches!(
+                            w.appearance(),
+                            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                        );
+                let (canvas, surface, border) = if dark {
+                    (0x101214, 0x1c2023, 0x444a50)
+                } else {
+                    (0xffffff, 0xf5f3f1, 0xe4e4e4)
+                };
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.background == gpui::solid_background(rgb(canvas)))
+                );
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.background == gpui::solid_background(rgb(surface)))
+                );
+                assert!(quads.iter().any(|q| q.border_color == rgb(border).into()));
+            });
+        }
+    }
+    #[gpui::test]
+    fn independent_editor_renders_live_dark_preference(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut registry = Editors::default();
+            registry.lifecycle.open();
+            cx.set_global(registry);
+            cx.set_global(crate::appearance::LiveTheme(
+                vane_core::theme::ThemePreference::Dark,
+            ));
+        });
+        let background = Rc::new(Background::new().unwrap());
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let raster = Raster {
+                width: 800,
+                height: 400,
+                rgba: vec![255; 800 * 400 * 4],
+            };
+            let preview = image(&raster).unwrap();
+            Editor::new(1, raster, preview, background, Locale::English, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.background == gpui::solid_background(rgb(0x101214))),
+                "the real editor root/header must use the dark canvas"
+            );
+        });
+    }
     #[gpui::test]
     fn text_editing_blocks_tool_shortcuts_and_click_sets_caret(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

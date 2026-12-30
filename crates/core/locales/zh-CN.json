@@ -33,5 +33,12 @@
   "global_keys": "全局快捷键", "capture_keys": "截图覆盖层内",
   "key_region": "区域截图", "key_fullscreen": "全屏截图", "key_window": "窗口截图",
   "recording_keys": "按下快捷键 · Esc 取消", "unbound": "点击录制", "restore_default": "恢复默认", "clear": "清除",
-  "key_conflict": "快捷键冲突", "pin_settings": "钉住设置", "settings_pinned": "设置已钉住"
+  "key_conflict": "快捷键冲突", "pin_settings": "钉住设置", "settings_pinned": "设置已钉住",
+  "error_supported_key": "请按下一个支持的按键；不能只使用修饰键。",
+  "error_global_modifiers": "全局快捷键需要 Ctrl、Alt 或 Win，PrintScreen 和 F1–F12 除外。",
+  "error_absolute_directory": "请选择绝对路径的保存目录。",
+  "error_duplicate_key": "{key} 已分配给“{action}”。",
+  "error_unavailable_key": "无法注册 {key}，Windows 或其他应用可能正在使用此快捷键。",
+  "error_details": "系统详情", "image_filter": "图片",
+  "editor_styles": "样式", "editor_more": "更多", "editor_fit": "适合窗口"
 }

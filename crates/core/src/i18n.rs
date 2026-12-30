@@ -32,6 +32,41 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Format operation feedback at the presentation boundary using the active locale.
+    pub fn error(&self, locale: Locale, error: &anyhow::Error) -> String {
+        use crate::feedback::Feedback;
+        match error.downcast_ref::<Feedback>() {
+            Some(Feedback::UnsupportedKey) => self.text(locale, "error_supported_key").into(),
+            Some(Feedback::GlobalModifiers) => self.text(locale, "error_global_modifiers").into(),
+            Some(Feedback::AbsoluteSaveDirectory) => {
+                self.text(locale, "error_absolute_directory").into()
+            }
+            Some(Feedback::DuplicateKey { key, action }) => {
+                use crate::hotkeys::ShortcutAction::*;
+                let action_key = match action {
+                    Region => "key_region",
+                    Fullscreen => "key_fullscreen",
+                    Window => "key_window",
+                    Settings => "settings",
+                    Copy => "copy",
+                    Save => "save",
+                    Recognize => "recognize",
+                    Edit => "annotate",
+                    Cancel => "cancel",
+                };
+                self.text(locale, "error_duplicate_key")
+                    .replace("{key}", key)
+                    .replace("{action}", self.text(locale, action_key))
+            }
+            Some(Feedback::UnavailableKey { key, details }) => format!(
+                "{}\n{}: {details}",
+                self.text(locale, "error_unavailable_key")
+                    .replace("{key}", key),
+                self.text(locale, "error_details")
+            ),
+            None => error.to_string(),
+        }
+    }
     pub fn from_json(english: &str, chinese: &str) -> Result<Self, serde_json::Error> {
         Ok(Self {
             english: serde_json::from_str(english)?,

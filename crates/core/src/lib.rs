@@ -4,6 +4,7 @@ pub mod capture_service;
 pub mod config;
 #[path = "editor_scene.rs"]
 pub mod editor;
+pub mod feedback;
 pub mod hotkeys;
 pub mod i18n;
 pub mod imaging;

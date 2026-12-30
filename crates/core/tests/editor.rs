@@ -4,6 +4,110 @@ use vane_core::{
 };
 
 #[test]
+fn multiline_text_visible_second_line_can_be_selected_and_moved() {
+    use vane_core::editor::{Style, Tool};
+    let mut scene = EditorScene::default();
+    let id = scene.insert(
+        Tool::Text,
+        vec![Point { x: 10., y: 10. }, Point { x: 190., y: 40. }],
+        Style::default(),
+        "A\nB".into(),
+    );
+    let second_line = Point { x: 16., y: 55. };
+    assert_eq!(scene.hit_test(second_line, 0.), Some(id));
+    assert!(scene.node(id).unwrap().bounds().contains(second_line, 0.));
+    scene.translate(id, Point { x: 20., y: 12. });
+    assert_eq!(scene.hit_test(Point { x: 36., y: 67. }, 0.), Some(id));
+    assert_eq!(scene.node(id).unwrap().text, "A\nB");
+}
+
+#[test]
+fn empty_lines_have_carets_at_their_own_line_origins() {
+    use vane_core::editor::{RasterExport, Style, Tool};
+    let mut renderer = RasterExport::default();
+    for (text, byte, y) in [
+        ("A\n", 2, 40.),
+        ("A\n\n", 3, 70.),
+        ("\n", 1, 40.),
+        ("\n\n", 2, 70.),
+    ] {
+        let mut scene = EditorScene::default();
+        let id = scene.insert(
+            Tool::Text,
+            vec![Point { x: 10., y: 10. }, Point { x: 190., y: 40. }],
+            Style::default(),
+            text.into(),
+        );
+        let carets = renderer.text_carets(scene.node(id).unwrap());
+        assert!(
+            carets
+                .iter()
+                .any(|(i, p)| *i == byte && *p == Point { x: 10., y }),
+            "missing next-line caret for {text:?}: {carets:?}"
+        );
+    }
+}
+
+#[test]
+fn wrapped_and_enlarged_text_hit_bounds_follow_the_exported_lines() {
+    use vane_core::editor::{RasterExport, Style, Tool};
+    let source = Raster {
+        width: 320,
+        height: 320,
+        rgba: vec![255; 320 * 320 * 4],
+    };
+    let mut renderer = RasterExport::default();
+    let mut scene = EditorScene::default();
+    let id = scene.insert(
+        Tool::Text,
+        vec![Point { x: 10., y: 10. }, Point { x: 75., y: 40. }],
+        Style {
+            color: [0, 0, 0, 255],
+            ..Style::default()
+        },
+        "Alpha beta gamma".into(),
+    );
+    for font_size in [24., 48.] {
+        let mut style = scene.node(id).unwrap().style.clone();
+        style.font_size = font_size;
+        scene.set_style(id, style);
+        let node = scene.node(id).unwrap();
+        assert_eq!(node.bounds().width, 65., "wrap width stays explicit");
+        let output = renderer.render(&source, &scene, true).unwrap();
+        let lower_ink = output
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[0] < 100)
+            .max_by_key(|(i, _)| i / 320)
+            .map(|(i, _)| Point {
+                x: (i % 320) as f32,
+                y: (i / 320) as f32,
+            })
+            .unwrap();
+        assert!(
+            lower_ink.y > 40.,
+            "the fixture really paints below the old bounds"
+        );
+        assert_eq!(scene.hit_test(lower_ink, 0.), Some(id));
+        assert!(scene.node(id).unwrap().bounds().contains(lower_ink, 0.));
+    }
+    scene.node_mut(id).unwrap().text = "A".into();
+    assert_eq!(
+        scene.node(id).unwrap().bounds().height,
+        60.,
+        "text replacement invalidates occupied-height cache"
+    );
+    scene.node_mut(id).unwrap().text = "A\nB".into();
+    assert_eq!(scene.node(id).unwrap().bounds().height, 120.);
+    scene.resize(id, 2, Point { x: 140., y: 130. });
+    assert_eq!(scene.node(id).unwrap().bounds().width, 130.);
+    assert_eq!(scene.hit_test(Point { x: 16., y: 100. }, 0.), Some(id));
+}
+
+#[test]
 fn original_pixel_rectangle_is_in_the_export() {
     let source = Raster {
         width: 40,

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
+mod appearance;
 mod desktop;
 mod editor;
 mod editor_document;

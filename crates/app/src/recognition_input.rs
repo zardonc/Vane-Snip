@@ -34,10 +34,17 @@ pub fn read(path: &Path) -> anyhow::Result<Raster> {
     );
     decode(&std::fs::read(path)?)
 }
-pub fn choose(owner: usize) -> anyhow::Result<Option<std::path::PathBuf>> {
-    let filters = crate::native::wide(
-        "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0",
-    );
+pub fn image_filter(locale: vane_core::i18n::Locale) -> String {
+    format!(
+        "{} (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0",
+        vane_core::i18n::Catalog::bundled().text(locale, "image_filter")
+    )
+}
+pub fn choose(
+    owner: usize,
+    locale: vane_core::i18n::Locale,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let filters = crate::native::wide(&image_filter(locale));
     let mut name = vec![0u16; 32768];
     let mut options = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -62,4 +69,20 @@ pub fn choose(owner: usize) -> anyhow::Result<Option<std::path::PathBuf>> {
     Ok(Some(std::path::PathBuf::from(String::from_utf16(
         &name[..end],
     )?)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn native_image_filter_uses_bilingual_catalog_and_keeps_all_formats() {
+        use vane_core::i18n::Locale;
+        assert_eq!(
+            super::image_filter(Locale::Chinese),
+            "图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0"
+        );
+        assert_eq!(
+            super::image_filter(Locale::English),
+            "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0"
+        );
+    }
 }

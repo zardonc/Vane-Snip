@@ -48,10 +48,17 @@ fn operating_system_conflict_preserves_live_and_persisted_binding() {
         .unwrap();
     let conflict =
         Shortcut::record("F12", KeyModifiers::default(), ShortcutAction::Region).unwrap();
-    assert!(
-        settings
-            .change_binding(&mut registry, ShortcutAction::Region, Some(conflict))
-            .is_err()
+    let error = settings
+        .change_binding(&mut registry, ShortcutAction::Region, Some(conflict))
+        .unwrap_err();
+    let catalog = vane_core::i18n::Catalog::bundled();
+    assert_eq!(
+        catalog.error(vane_core::i18n::Locale::Chinese, &error),
+        "无法注册 F12，Windows 或其他应用可能正在使用此快捷键。\n系统详情: ERROR_HOTKEY_ALREADY_REGISTERED"
+    );
+    assert_eq!(
+        catalog.error(vane_core::i18n::Locale::English, &error),
+        "F12 could not be registered. Windows or another application may be using it.\nSystem details: ERROR_HOTKEY_ALREADY_REGISTERED"
     );
     assert_eq!(registry.active(ShortcutAction::Region), Some(&original));
     assert!(occupied.lock().unwrap().contains(&original.to_string()));
@@ -190,10 +197,17 @@ fn duplicate_action_binding_reports_conflict_and_preserves_the_effective_origina
     }
     let original = settings.current().binding(ShortcutAction::Fullscreen);
     let duplicate = settings.current().binding(ShortcutAction::Region);
-    assert!(
-        settings
-            .change_binding(&mut registry, ShortcutAction::Fullscreen, duplicate)
-            .is_err()
+    let error = settings
+        .change_binding(&mut registry, ShortcutAction::Fullscreen, duplicate)
+        .unwrap_err();
+    let catalog = vane_core::i18n::Catalog::bundled();
+    assert_eq!(
+        catalog.error(vane_core::i18n::Locale::Chinese, &error),
+        "Ctrl + Shift + A 已分配给“区域截图”。"
+    );
+    assert_eq!(
+        catalog.error(vane_core::i18n::Locale::English, &error),
+        "Ctrl + Shift + A is already assigned to Region capture."
     );
     assert_eq!(
         settings.current().binding(ShortcutAction::Fullscreen),

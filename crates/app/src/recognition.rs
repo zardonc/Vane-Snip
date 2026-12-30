@@ -11,7 +11,6 @@ use gpui_kit::component::{
     text::TextView,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use vane_core::theme::{Appearance, Palette};
 use vane_core::{
     i18n::{Catalog, Locale},
     ports::Raster,
@@ -166,6 +165,21 @@ pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
         anyhow::ensure!(actual.as_deref()==Some(text.as_str()),"Native clipboard text round-trip failed");
         cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
         anyhow::ensure!(view.read_with(cx,|view,_|view.mode==RecognitionMode::Qr && view.output.as_ref().is_some_and(|o|o.mode==RecognitionMode::Qr)),"Native mode rerun failed");
+        for (name, preference) in [("light", vane_core::theme::ThemePreference::Light), ("dark", vane_core::theme::ThemePreference::Dark), ("system", vane_core::theme::ThemePreference::System)] {
+            cx.update(|cx| cx.set_global(crate::appearance::LiveTheme(preference)));
+            handle.update(cx, |_, window, _| crate::native::show(window))?;
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let (capture, scale, system) = handle.update(cx, |_, window, _| {
+                crate::editor_native::capture_client(window).map(|capture| (capture, window.scale_factor(), window.appearance()))
+            })??;
+            let dark = preference == vane_core::theme::ThemePreference::Dark || preference == vane_core::theme::ThemePreference::System && matches!(system, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+            let expected = if dark { [16,18,20] } else { [255,255,255] };
+            let start = capture.width as usize * (80. * scale).floor() as usize;
+            let pixels = capture.width as usize * (120. * scale).floor() as usize;
+            crate::output::save(&capture, std::path::Path::new(&format!("target/implementation-evidence/result-theme-{name}.png")))?;
+            anyhow::ensure!(capture.rgba.as_chunks::<4>().0.iter().skip(start).take(pixels).filter(|p| p[..3].iter().zip(expected).all(|(a,b)| a.abs_diff(b) <= 2)).count() > pixels / 2, "Native result {name} reading surface did not follow the shared preference");
+            eprintln!("Native result theme {name} passed; actual system {system:?}");
+        }
         handle.update(cx,|_,window,cx| {view.update(cx,|view,_|view.close());window.remove_window();})?;
         eprintln!("Native independent result rendered, Windows OCR completed, clipboard round-trip and mode rerun passed");
         Ok(())
@@ -182,6 +196,10 @@ impl ResultWindow {
     ) -> Self {
         let weak = cx.entity().downgrade();
         let focus = cx.focus_handle();
+        cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         window.focus(&focus, cx);
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(view) = weak.upgrade() {
@@ -302,9 +320,9 @@ impl Drop for ResultWindow {
     }
 }
 impl Render for ResultWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let copied_view = cx.entity().downgrade();
-        let p = Palette::for_appearance(Appearance::Light);
+        let p = crate::appearance::palette(window, cx);
         let text_label = self.text("extract_text");
         let qr_label = self.text("decode_qr");
         let header_label = if self.mode == RecognitionMode::Text {
@@ -335,8 +353,8 @@ impl Render for ResultWindow {
             .min_h_0()
             .overflow_y_scroll()
             .p_8()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x000000));
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.ink));
         if self.pending {
             reading = reading.child(
                 div()
@@ -357,8 +375,8 @@ impl Render for ResultWindow {
                 div()
                     .rounded(px(16.))
                     .p_4()
-                    .bg(rgb(0xffede0))
-                    .text_color(rgb(0xb43414))
+                    .bg(rgb(p.peach))
+                    .text_color(rgb(p.peach_ink))
                     .child(message),
             );
         }
@@ -395,7 +413,7 @@ impl Render for ResultWindow {
                         .mb_4()
                         .rounded(px(16.))
                         .border_1()
-                        .border_color(rgb(0xe4e4e4))
+                        .border_color(rgb(p.border))
                         .p_4()
                         .flex()
                         .flex_col()
@@ -428,8 +446,8 @@ impl Render for ResultWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x000000))
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.ink))
             .on_action(cx.listener(|v, _: &ExtractText, _, cx| v.rerun(RecognitionMode::Text, cx)))
             .on_action(cx.listener(|v, _: &DecodeQr, _, cx| v.rerun(RecognitionMode::Qr, cx)))
             .child(
@@ -437,7 +455,7 @@ impl Render for ResultWindow {
                     .h(px(56.))
                     .px_6()
                     .border_b_1()
-                    .border_color(rgb(0xe4e4e4))
+                    .border_color(rgb(p.border))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -446,13 +464,13 @@ impl Render for ResultWindow {
                             .px_3()
                             .py_1()
                             .rounded_full()
-                            .bg(rgb(0xe7eee2))
-                            .text_color(rgb(0x1a7a3a))
+                            .bg(rgb(p.sage))
+                            .text_color(rgb(p.sage_ink))
                             .text_sm()
                             .child(self.text("offline")),
                     )
                     .when_some(engine, |v, label| {
-                        v.child(div().text_xs().text_color(rgb(0x666666)).child(label))
+                        v.child(div().text_xs().text_color(rgb(p.muted)).child(label))
                     })
                     .child(div().flex_1())
                     .child(mode)
@@ -464,11 +482,11 @@ impl Render for ResultWindow {
                     .h(px(56.))
                     .px_6()
                     .border_t_1()
-                    .border_color(rgb(0xe4e4e4))
+                    .border_color(rgb(p.border))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().text_color(rgb(0x666666)).child(self.text(
+                    .child(div().text_sm().text_color(rgb(p.muted)).child(self.text(
                         if self.copied {
                             "copied"
                         } else {
@@ -516,6 +534,52 @@ mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt;
     use std::future::Future;
+    #[gpui::test]
+    fn independent_results_track_forced_and_system_theme_changes(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let background = Rc::new(Background::new().unwrap());
+        let (_, cx) = cx.add_window_view(move |w, cx| {
+            ResultWindow::new(
+                raster(255),
+                RecognitionMode::Qr,
+                background,
+                Locale::English,
+                w,
+                cx,
+            )
+        });
+        use vane_core::theme::ThemePreference::{Dark, Light, System};
+        for preference in [Dark, Light, System, Dark, System, Light] {
+            cx.update(|_, cx| cx.set_global(crate::appearance::LiveTheme(preference)));
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                let quads = w.painted_quads();
+                let dark = preference == Dark
+                    || preference == System
+                        && matches!(
+                            w.appearance(),
+                            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                        );
+                let (canvas, sage, border) = if dark {
+                    (0x101214, 0x243228, 0x444a50)
+                } else {
+                    (0xffffff, 0xe7eee2, 0xe4e4e4)
+                };
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.background == gpui::solid_background(rgb(canvas)))
+                );
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.background == gpui::solid_background(rgb(sage)))
+                );
+                assert!(quads.iter().any(|q| q.border_color == rgb(border).into()));
+            });
+        }
+    }
     fn raster(value: u8) -> Raster {
         Raster {
             width: 80,

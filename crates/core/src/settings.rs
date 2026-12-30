@@ -1,4 +1,5 @@
 //! The persistent settings facade. Images and session data never enter this store.
+use crate::feedback::Feedback;
 use crate::hotkeys::{HotkeyRegistration, HotkeyRegistry};
 use crate::{
     capture_service::FullscreenScope,
@@ -56,7 +57,9 @@ impl SettingsService {
         &self.database
     }
     pub fn save_directory(&mut self, directory: std::path::PathBuf) -> anyhow::Result<()> {
-        anyhow::ensure!(directory.is_absolute(), "Choose an absolute save directory");
+        if !directory.is_absolute() {
+            return Err(Feedback::AbsoluteSaveDirectory.into());
+        }
         let mut next = self.current.clone();
         next.save_directory = Some(directory);
         self.database.save_application(&next)?;
@@ -82,7 +85,11 @@ impl SettingsService {
             if let Some(other) = actions.iter().find(|other| {
                 **other != action && self.current.binding(**other).as_ref() == Some(key)
             }) {
-                anyhow::bail!("{key} conflicts with application action {other:?}");
+                return Err(Feedback::DuplicateKey {
+                    key: key.to_string(),
+                    action: *other,
+                }
+                .into());
             }
         }
         let mut next = self.current.clone();

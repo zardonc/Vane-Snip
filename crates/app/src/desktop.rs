@@ -51,9 +51,7 @@ impl HotkeyRegistration for NativeHotkeys {
             .as_ref()
             .context("Windows hotkey manager is unavailable")?;
         let key = native_key(shortcut)?;
-        manager.register(key).map_err(|e| {
-            anyhow::anyhow!("{shortcut}: Windows or another application occupies this key ({e})")
-        })?;
+        manager.register(key)?;
         self.registered.push(key);
         Ok(())
     }
@@ -83,7 +81,7 @@ pub struct DesktopTray {
     open: MenuItem,
     quit: MenuItem,
     pub registry: HotkeyRegistry<NativeHotkeys>,
-    pub conflicts: Vec<(ShortcutAction, String)>,
+    pub conflicts: Vec<(ShortcutAction, Arc<anyhow::Error>)>,
     sender: Sender<DesktopEvent>,
     recording: Arc<AtomicBool>,
     pub hotkey_error: Option<String>,
@@ -165,7 +163,7 @@ impl DesktopTray {
             if let Some(key) = settings.binding(action)
                 && let Err(error) = self.registry.register_initial(action, key)
             {
-                self.conflicts.push((action, error.to_string()));
+                self.conflicts.push((action, Arc::new(error)));
             }
         }
         self.refresh_bindings();

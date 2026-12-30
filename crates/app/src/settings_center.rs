@@ -34,7 +34,9 @@ impl Shell {
             .change_binding(&mut self.tray.registry, action, key);
         self.tray.conflicts.retain(|(other, _)| *other != action);
         if let Err(error) = result {
-            self.tray.conflicts.push((action, error.to_string()));
+            self.tray
+                .conflicts
+                .push((action, std::sync::Arc::new(error)));
         }
         self.tray.refresh_bindings();
         cx.notify();
@@ -80,9 +82,10 @@ impl Shell {
                             if key != "Escape" || modifiers != Default::default() {
                                 match Shortcut::record(&key, modifiers, action) {
                                     Ok(key) => view.change_binding(action, Some(key), cx),
-                                    Err(error) => {
-                                        view.tray.conflicts.push((action, error.to_string()))
-                                    }
+                                    Err(error) => view
+                                        .tray
+                                        .conflicts
+                                        .push((action, std::sync::Arc::new(error))),
                                 }
                             }
                             view.stop_recording(cx);
@@ -208,7 +211,7 @@ pub fn render_with_actions(
                         .settings
                         .save_capture(scope, v.settings.current().fullscreen_output)
                     {
-                        v.error = Some(error.to_string());
+                        v.error = Some(v.catalog_error(&error));
                     }
                     cx.notify();
                 });
@@ -305,7 +308,7 @@ pub fn render_with_actions(
                             .conflicts
                             .iter()
                             .find(|(a, _)| *a == action)
-                            .map(|(_, e)| e.clone()),
+                            .map(|(_, e)| v.catalog_error(e)),
                     )
                 })
                 .unwrap_or_default();
@@ -577,6 +580,10 @@ mod tests {
                 .load()
                 .unwrap()
                 .theme,
+            ThemePreference::Dark
+        );
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<crate::appearance::LiveTheme>().0),
             ThemePreference::Dark
         );
         cx.update(|window, _| window.remove_window());

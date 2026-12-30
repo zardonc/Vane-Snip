@@ -38,6 +38,7 @@ pub struct CaptureWindows {
     press: Option<(PhysicalPoint, Option<WindowTarget>)>,
     options: CaptureOptions,
     feedback: bool,
+    completed: bool,
 }
 impl CaptureWindows {
     pub fn new(frames: Vec<Frame>) -> anyhow::Result<Self> {
@@ -59,7 +60,18 @@ impl CaptureWindows {
             press: None,
             options: CaptureOptions::default(),
             feedback: false,
+            completed: false,
         })
+    }
+    fn complete(&mut self) -> Vec<AnyWindowHandle> {
+        self.session.complete();
+        if !self.completed {
+            self.completed = true;
+            if let Some(events) = &self.options.events {
+                let _ = events.try_send(DesktopEvent::CaptureEnded);
+            }
+        }
+        std::mem::take(&mut self.windows)
     }
 }
 pub type SharedCapture = Rc<RefCell<CaptureWindows>>;
@@ -180,14 +192,7 @@ pub fn launch_with_options(
     })
 }
 pub fn close_all<C: gpui::AppContext>(state: &SharedCapture, cx: &mut C) {
-    let handles = {
-        let mut state = state.borrow_mut();
-        state.session.complete();
-        if let Some(events) = &state.options.events {
-            let _ = events.try_send(DesktopEvent::CaptureEnded);
-        }
-        std::mem::take(&mut state.windows)
-    };
+    let handles = state.borrow_mut().complete();
     for handle in handles {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
@@ -446,14 +451,7 @@ impl Overlay {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         native::release_mouse();
         let current = window.window_handle();
-        let handles = {
-            let mut state = self.state.borrow_mut();
-            state.session.complete();
-            if let Some(events) = &state.options.events {
-                let _ = events.try_send(DesktopEvent::CaptureEnded);
-            }
-            std::mem::take(&mut state.windows)
-        };
+        let handles = self.state.borrow_mut().complete();
         window.remove_window();
         for handle in handles {
             if handle != current {
@@ -1019,6 +1017,21 @@ mod tests {
     fn qr_action_hands_off_window_pixels_and_completes_capture(cx: &mut gpui::TestAppContext) {
         assert_window_capture_recognition(cx, vane_core::recognition::RecognitionMode::Qr);
     }
+    #[gpui::test]
+    fn external_capture_completion_releases_snapshot_and_emits_once(cx: &mut gpui::TestAppContext) {
+        let (state, _, _, _) = fixture();
+        let (sender, events) = async_channel::unbounded();
+        state.borrow_mut().options.events = Some(sender);
+        assert!(state.borrow().session.has_snapshot());
+        cx.update(|cx| {
+            close_all(&state, cx);
+            close_all(&state, cx);
+        });
+        assert!(!state.borrow().session.has_snapshot());
+        assert!(state.borrow().windows.is_empty());
+        assert!(matches!(events.try_recv(), Ok(DesktopEvent::CaptureEnded)));
+        assert!(events.try_recv().is_err());
+    }
 
     fn assert_window_capture_recognition(
         cx: &mut gpui::TestAppContext,
@@ -1072,6 +1085,11 @@ mod tests {
         assert_eq!(actual_mode, mode);
         assert_eq!((actual_pixels.width, actual_pixels.height), (100, 80));
         assert_eq!(actual_pixels.rgba, pixels.rgba);
+        cx.cx.update(|cx| close_all(&state, cx));
+        assert!(
+            ended.try_recv().is_err(),
+            "direct completion plus external close emits one event"
+        );
     }
 
     #[gpui::test]

@@ -1,5 +1,53 @@
 # PR #13 review repairs (#3, #4, #5)
 
+## Editor acquisition follow-up to the review at `8950a8c`
+
+The later review closed shortcut compatibility but identified an earlier
+acquisition boundary still missing identity: editor rendering began before
+the hook assigned its request. Its controlled probe reproduced newer source
+200 being replaced by older editor source 255.
+
+Editor Recognize now reserves identity at export start, before asynchronous
+rendering. The completion checks it before handling pixels, render/receiver
+errors or hook availability, and the awaited hook error checks it again.
+The hook carries the original request into `recognize_input` instead of
+allocating a new one. Stale completion releases the editor's busy state and
+discards the result. Recognition needs no native owner handle; Copy/Save still
+resolve their actual owner and do not advance recognition identity.
+
+Five permanent GPUI regressions use the real raster renderer and a test-only
+delivery gate: newer input retains its source, close does not reopen a result,
+mode rerun invalidates an export, stale errors are ignored, and a current
+export still submits. The supplied failing probe remains in
+`target/review-pr13-8950a8c`; the first permanent-test attempt stopped at an
+unavailable simulated native handle, before reaching the race, and is retained
+as fixture failure rather than red regression evidence.
+
+Final validation on December 30, 2026 passed formatting, locked workspace and
+all-target checking, Clippy with warnings denied, the 559-package Windows SPDX
+guard, 116 tests (54 application, 61 core, 1 license guard; zero failed or
+ignored), and doctests. Compilation and serial execution were separate, with
+a 60-second limit per executable. All four native smokes passed: editor,
+Settings/capture, Windows OCR and independent result window. Logs are retained
+in `target/implementation-evidence`. Verification preceded the commit on the
+same application/test sources; final documentation-only updates followed.
+Raw revision logs therefore name the preceding HEAD `8950a8c`.
+
+A fresh independent static recheck closed the remaining editor acquisition P2
+and confirmed the shortcut compatibility repair remains closed. No new
+production defect was confirmed in this focused repair. The reviewer inspected
+the current dirty source and all editor Recognize entry points, original-request
+propagation, stale success/error guards, close/rerun and Copy/Save consumers;
+runtime verification belongs to the parent. Its report is retained as
+`target/implementation-evidence/editor-acquisition-independent-recheck.md`.
+
+Coverage limits: the mode regression tests rerun invalidation, not a Text-to-QR
+transition; the current export asserts pixels, not allocation counts; stale
+delivery error is injected after a real successful render. Receiver closure
+and delayed hook errors were inspected statically. Obsolete renderer work may
+finish, but its delivery is discarded. The hardware and interactive acceptance
+gates below remain outstanding; this is not exhaustive whole-PR acceptance.
+
 ## Follow-up to the review at `b67037a`
 
 The later independent review closed six of the original seven findings and

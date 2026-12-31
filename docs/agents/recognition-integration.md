@@ -1,6 +1,6 @@
 # Offline recognition entry point (issue #5)
 
-Call `crate::recognition::recognize(raster, mode, background, locale, cx)` and
+For an already-acquired raster, call `crate::recognition::recognize(raster, mode, background, locale, cx)` and
 await its `gpui::Task<anyhow::Result<()>>`. `mode` is
 `vane_core::recognition::RecognitionMode::{Text, Qr}`. `raster` is
 `vane_core::ports::Raster` at original physical resolution. Editor callers must
@@ -16,7 +16,11 @@ the image chooser or reads the clipboard. Shell checks that identity before
 displaying acquisition errors and submits pixels using `recognize_input` with
 the original identity. It must not call `recognize` after delayed acquisition,
 which would give obsolete pixels a new request number.
-The public `recognize` entry reserves a new identity for capture/editor inputs.
+The public `recognize` entry reserves a new identity for already-acquired inputs.
+Editor recognition reserves identity when export starts, before asynchronous
+sanitized rendering. Its completion checks identity for both pixels and errors;
+the hook receives the original request and calls `recognize_input` with it.
+Copy/Save exports do not advance recognition identity.
 Result close and mode rerun also invalidate pending acquisition. Clipboard,
 decode and asynchronous window-open completions reject obsolete identities;
 the startup queue retains only the newest current replacement.
@@ -27,8 +31,9 @@ Keep `anyhow::Error` intact until displaying recognition failures. Identify
 `windows_ocr::MissingOcrLanguages` by type, including through context wrappers,
 to select the localized language-pack help before formatting other errors.
 
-For the editor's `RecognitionHook` boolean adapter, map `false` to `Text` and
-`true` to `Qr`, then invoke the same entry point. Register the callback once
+For the editor's `RecognitionHook` adapter, accept the request as the first
+argument, map `false` to `Text` and `true` to `Qr`, then invoke `recognize_input`
+with that original request. Register the callback once
 after `gpui_kit::init`. The editor worker owns the callback's global type.
 
 The integrated Shell calls issue #3's

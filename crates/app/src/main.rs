@@ -81,8 +81,9 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_global(editor::RecognitionHook(
-                |raster, qr, background, locale, cx| {
-                    recognition::recognize(
+                |request, raster, qr, background, locale, cx| {
+                    recognition::recognize_input(
+                        request,
                         raster,
                         if qr {
                             vane_core::recognition::RecognitionMode::Qr

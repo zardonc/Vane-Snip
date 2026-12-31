@@ -39,7 +39,7 @@ gpui::actions!(
 );
 /// Final integration registers the real offline recognition implementation here.
 pub type RecognitionCallback =
-    fn(Raster, bool, Rc<Background>, Locale, &mut App) -> Task<anyhow::Result<()>>;
+    fn(u64, Raster, bool, Rc<Background>, Locale, &mut App) -> Task<anyhow::Result<()>>;
 pub struct RecognitionHook(pub RecognitionCallback);
 impl Global for RecognitionHook {}
 struct Editors {
@@ -694,16 +694,25 @@ impl Editor {
         if self.busy {
             return;
         }
+        let request = if matches!(action, ExportAction::Recognize(_)) {
+            Some(crate::recognition::begin_input(cx))
+        } else {
+            None
+        };
         self.finish_text(window, cx);
         if let Some(drag) = self.drag.take() {
             native::release_mouse();
             self.document.commit(drag.before);
         }
-        let owner = match native::hwnd(window) {
-            Ok(owner) => owner as usize,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                return;
+        let owner = if matches!(action, ExportAction::Recognize(_)) {
+            0
+        } else {
+            match native::hwnd(window) {
+                Ok(owner) => owner as usize,
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
             }
         };
         self.busy = true;
@@ -732,21 +741,46 @@ impl Editor {
                 ExportAction::Recognize(_) => Ok(Some(raster)),
             }
         });
+        #[cfg(test)]
+        let result = if cx.has_global::<tests::ReviewExportGate>() {
+            let gate = cx.global_mut::<tests::ReviewExportGate>();
+            if let Some(delivery) = gate.delivery.take() {
+                gate.worker = Some(result);
+                delivery
+            } else {
+                result
+            }
+        } else {
+            result
+        };
         cx.spawn(async move |this, cx| {
             let result = result.recv().await;
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
+                if request.is_some_and(|request| !crate::recognition::is_current_input(request, cx))
+                {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Ok(Some(raster))) => {
-                        if let ExportAction::Recognize(qr) = action {
+                        if let (ExportAction::Recognize(qr), Some(request)) = (action, request) {
                             if let Some(hook) = cx.try_global::<RecognitionHook>().map(|h| h.0) {
-                                let task =
-                                    hook(raster, qr, view.background.clone(), view.locale, cx);
+                                let task = hook(
+                                    request,
+                                    raster,
+                                    qr,
+                                    view.background.clone(),
+                                    view.locale,
+                                    cx,
+                                );
                                 cx.spawn(async move |this, cx| {
                                     if let Err(error) = task.await {
                                         let _ = this.update(cx, |view, cx| {
-                                            view.error = Some(error.to_string());
-                                            cx.notify();
+                                            if crate::recognition::is_current_input(request, cx) {
+                                                view.error = Some(error.to_string());
+                                                cx.notify();
+                                            }
                                         });
                                     }
                                 })
@@ -1662,6 +1696,148 @@ mod tests {
     use super::*;
     use gpui::Modifiers;
     use gpui_kit::test::TestWindowExt;
+
+    pub(super) struct ReviewExportGate {
+        pub(super) delivery: Option<async_channel::Receiver<anyhow::Result<Option<Raster>>>>,
+        pub(super) worker: Option<async_channel::Receiver<anyhow::Result<Option<Raster>>>>,
+    }
+    impl gpui::Global for ReviewExportGate {}
+
+    #[gpui::test]
+    fn review_editor_export_must_preserve_newer_recognition(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::NewInput, false);
+    }
+    #[gpui::test]
+    fn delayed_editor_export_cannot_reopen_closed_result(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::Close, false);
+    }
+    #[gpui::test]
+    fn delayed_editor_export_is_invalidated_by_mode_rerun(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::Rerun, false);
+    }
+    #[gpui::test]
+    fn delayed_editor_export_error_is_ignored_after_new_input(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::NewInput, true);
+    }
+    #[gpui::test]
+    fn current_editor_export_submits_its_original_request(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::None, false);
+    }
+    enum ExportSupersession {
+        NewInput,
+        Close,
+        Rerun,
+        None,
+    }
+    fn delayed_editor_export(
+        cx: &mut gpui::TestAppContext,
+        supersession: ExportSupersession,
+        fail: bool,
+    ) {
+        let (view, cx) = editor_window(cx);
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+            cx.set_global(RecognitionHook(
+                |request, raster, qr, background, locale, cx| {
+                    crate::recognition::recognize_input(
+                        request,
+                        raster,
+                        if qr {
+                            vane_core::recognition::RecognitionMode::Qr
+                        } else {
+                            vane_core::recognition::RecognitionMode::Text
+                        },
+                        background,
+                        locale,
+                        cx,
+                    )
+                },
+            ));
+        });
+        let background = view.read_with(cx, |v, _| v.background.clone());
+        let submit_new = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::recognition::recognize(
+                    Raster {
+                        width: 2,
+                        height: 2,
+                        rgba: vec![200; 16],
+                    },
+                    vane_core::recognition::RecognitionMode::Qr,
+                    background.clone(),
+                    Locale::English,
+                    cx,
+                )
+                .detach();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().1.rgba[0]),
+                200
+            );
+        };
+        if matches!(
+            supersession,
+            ExportSupersession::Close | ExportSupersession::Rerun
+        ) {
+            submit_new(cx);
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.export(ExportAction::Recognize(true), window, cx)
+            });
+        });
+        assert!(view.read_with(cx, |v, _| v.busy));
+        match supersession {
+            ExportSupersession::NewInput => submit_new(cx),
+            ExportSupersession::Close | ExportSupersession::Rerun => {
+                let result = *cx.windows().last().unwrap();
+                let mut result_cx = gpui::VisualTestContext::from_window(result, cx);
+                if matches!(supersession, ExportSupersession::Close) {
+                    assert!(result_cx.simulate_close());
+                    drop(result_cx);
+                    cx.update(|_, cx| result.update(cx, |_, window, _| window.remove_window()))
+                        .unwrap();
+                } else {
+                    result_cx.dispatch_action(crate::recognition::DecodeQr);
+                }
+            }
+            ExportSupersession::None => {}
+        }
+        let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let old_export = worker.recv_blocking().unwrap();
+        assert_eq!(old_export.as_ref().unwrap().as_ref().unwrap().rgba[0], 255);
+        sender
+            .try_send(if fail {
+                Err(anyhow::anyhow!("obsolete editor export failed"))
+            } else {
+                old_export
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        if matches!(supersession, ExportSupersession::Close) {
+            assert_eq!(cx.windows().len(), 1, "obsolete export reopened the result");
+            return;
+        }
+        let actual = cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().1.rgba[0]);
+        eprintln!("newer recognition source=200; source after older editor export={actual}");
+        assert_eq!(
+            actual,
+            if matches!(supersession, ExportSupersession::None) {
+                255
+            } else {
+                200
+            },
+            "older editor export replaced newer recognition"
+        );
+    }
+
     fn editor_window(
         cx: &mut gpui::TestAppContext,
     ) -> (gpui::Entity<Editor>, &mut gpui::VisualTestContext) {

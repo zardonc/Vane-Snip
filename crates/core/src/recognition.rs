@@ -103,10 +103,14 @@ impl OcrManager {
     pub fn image_weak(&self) -> Option<Weak<ImageCache>> {
         self.image.as_ref().map(Arc::downgrade)
     }
-    pub fn close(&mut self) {
+    /// Cancel in-flight recognition while retaining the source for a mode rerun.
+    pub fn cancel(&mut self) {
         if let Some(request) = self.current.take() {
             request.cancel.cancel();
         }
+    }
+    pub fn close(&mut self) {
+        self.cancel();
         if let Some(image) = self.image.take()
             && let Ok(mut image) = image.lock()
         {

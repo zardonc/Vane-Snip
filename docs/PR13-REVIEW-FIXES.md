@@ -153,3 +153,56 @@ third-party window buffers/clipboard formats/save dialogs, real OS hotkey
 reservations and toggling Windows appearance while windows remain open. Automated
 Follow System rendering uses the actual appearance available to each test/native
 window; it does not fabricate a per-window system preference or change OS settings.
+
+## Acquisition and cross-window races after c9caf3c
+
+The review against `main@69ebe96..c9caf3c` identified two recognition races.
+New image acquisition advanced the global sequence but left the reusable result
+window's OCR request active until decoding completed. An old success or error
+could therefore fill that window while the new image decoded, including when
+decoding ultimately failed. Separately, closing or rerunning pinned A advanced
+the same global sequence and discarded an editor export destined for reusable B.
+
+Acquisition now records its target window and immediately cancels that window's
+OCR request, clears its output/error state, and retains its source for mode
+reruns. Every worker delivery carries both the input identity and OCR request
+identity; both must match the receiving window. Closing or changing modes only
+invalidates acquisition targeting that window. Pinned windows keep their own
+recognition and source. The shared sequence still rejects superseded acquisition
+and export delivery, including close/rerun of the actual target window.
+
+All four reported Standards items were addressed: the six tool controls display
+icons with localized name/shortcut tooltips; one tool table owns icons, labels
+and shortcuts; editor recognition uses `RecognitionMode` throughout the hook;
+and recognition-menu/toolbar builders were extracted from `render`.
+
+Seven GPUI regressions exercise immediate cancellation with retained source,
+stale success/error delivery, per-window input identity, preservation of pinned
+recognition, and pinned close/mode change during another window's real raster
+export. The original five symptom checks failed twice before the repair, each
+run taking about one second. Cancelling at acquisition made only the three OCR
+checks pass; restricting invalidation made the two export checks pass. The added
+input-identity check failed without that guard and passed after it was added.
+The final focused run passed all seven in 1.45 seconds. The export checks drive
+the real raster worker and deliver C only after acting on pinned A: B changes
+from pixel value 200 to C's 255. The OCR checks control delivery at the real
+result acceptance boundary instead of relying on OCR/decode timing.
+
+On the final application/test source, formatting, locked workspace/all-target
+checks, Clippy with warnings denied, the 559-package Windows SPDX guard, all
+123 tests (61 application, 61 core, one license guard; zero failed/ignored), and
+doctests passed. Compilation and serial execution were separate with a
+60-second limit per executable. The initial full check caught an unused menu
+import introduced by extraction; it was removed before the successful rerun.
+Native editor, capture, Windows OCR, and result-window smokes all passed; OCR
+returned `VANE 123`, and result copy/mode rerun succeeded. Native artifacts were
+written to an isolated working directory to preserve earlier smoke evidence.
+
+The final source is based on `c9caf3c`; verification preceded the commit and
+this documentation-only addition. Repro commands and raw red/probe/green logs
+are retained under ignored `target/implementation-evidence/pr13-*`. No temporary
+debug logging was added. These deterministic Windows GPUI regressions establish
+the races and their fixes; manual clicking with a large clipboard image and a
+real in-flight Windows OCR task was not performed. Earlier whole-PR/manual
+acceptance boundaries remain unchanged. This follow-up does not merge the PR
+or close its linked issues.

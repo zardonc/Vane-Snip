@@ -1,8 +1,8 @@
 //! Independent ephemeral recognition windows; entry point also accepts sanitized editor rasters.
 use crate::{shell::pill, windows_ocr::WindowsOcr};
 use gpui::{
-    Anchor, AnyWindowHandle, App, Context, Global, Task, WeakEntity, Window, div, prelude::*, px,
-    rgb,
+    Anchor, AnyWindowHandle, App, Context, Entity, Global, Task, WeakEntity, Window, div,
+    prelude::*, px, rgb,
 };
 use gpui_kit::component::{
     button::{DropdownButton, Toggle},
@@ -35,7 +35,10 @@ struct RecognitionWindows(Rc<RefCell<Registry>>);
 impl Global for RecognitionWindows {}
 
 #[derive(Default)]
-struct InputIntent(u64);
+struct InputIntent {
+    request: u64,
+    target: Option<WeakEntity<ResultWindow>>,
+}
 impl Global for InputIntent {}
 
 /// Reserve identity before acquisition, or when a capture/editor submits pixels.
@@ -44,16 +47,60 @@ pub(crate) fn begin_input(cx: &mut App) -> u64 {
         cx.set_global(InputIntent::default());
     }
     let intent = cx.global_mut::<InputIntent>();
-    intent.0 = intent.0.checked_add(1).expect("Input request overflow");
-    let request = intent.0;
+    intent.request = intent
+        .request
+        .checked_add(1)
+        .expect("Input request overflow");
+    intent.target = None;
+    let request = intent.request;
     if cx.has_global::<RecognitionWindows>() {
-        cx.global::<RecognitionWindows>().0.borrow_mut().waiting = None;
+        let target = {
+            let mut registry = cx.global::<RecognitionWindows>().0.borrow_mut();
+            registry.waiting = None;
+            let live = cx.windows();
+            registry.windows.iter().rev().find_map(|(handle, view)| {
+                let view = view.upgrade()?;
+                (live.contains(handle) && !view.read(cx).pinned).then_some(view)
+            })
+        };
+        if let Some(view) = target {
+            cx.global_mut::<InputIntent>().target = Some(view.downgrade());
+            view.update(cx, |view, cx| {
+                view.input_request = request;
+                view.manager.cancel();
+                view.output = None;
+                view.error = None;
+                view.pending = false;
+                view.copied = false;
+                cx.notify();
+            });
+        }
     }
     request
 }
 
 pub(crate) fn is_current_input(request: u64, cx: &App) -> bool {
-    cx.has_global::<InputIntent>() && cx.global::<InputIntent>().0 == request
+    cx.has_global::<InputIntent>() && cx.global::<InputIntent>().request == request
+}
+
+/// Closing/rerunning A only supersedes acquisition destined for A, never B's input.
+fn invalidate_window_input(view: &Entity<ResultWindow>, cx: &mut App) {
+    let owns_input = cx.try_global::<InputIntent>().is_some_and(|intent| {
+        intent
+            .target
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|target| target == *view)
+    });
+    if owns_input {
+        let intent = cx.global_mut::<InputIntent>();
+        intent.request = intent
+            .request
+            .checked_add(1)
+            .expect("Input request overflow");
+        intent.target = None;
+        cx.global::<RecognitionWindows>().0.borrow_mut().waiting = None;
+    }
 }
 
 #[cfg(test)]
@@ -106,10 +153,11 @@ pub(crate) fn recognize_input(
             {
                 let result = handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| {
-                        view.replace(raster, mode, background, locale, cx)
+                        view.replace(request, (raster, mode, background, locale), cx)
                     });
                     window.activate_window();
                 });
+                cx.global_mut::<InputIntent>().target = Some(view.downgrade());
                 return Task::ready(result.map(|_| ()));
             }
         }
@@ -132,7 +180,7 @@ pub(crate) fn recognize_input(
         },
         cx,
         move |window, cx| {
-            cx.new(|cx| ResultWindow::new(raster, mode, background, locale, window, cx))
+            cx.new(|cx| ResultWindow::new(request, (raster, mode, background, locale), window, cx))
         },
     );
     cx.spawn(async move |cx| {
@@ -145,7 +193,7 @@ pub(crate) fn recognize_input(
                 if let Some((ticket, (raster, mode, background, locale))) = waiting {
                     if cx.update(|cx| is_current_input(ticket, cx)) {
                         view.update(cx, |view, cx| {
-                            view.replace(raster, mode, background, locale, cx)
+                            view.replace(ticket, (raster, mode, background, locale), cx)
                         });
                     } else {
                         handle.update(cx, |_, window, _| window.remove_window())?;
@@ -159,6 +207,9 @@ pub(crate) fn recognize_input(
                     .borrow_mut()
                     .windows
                     .push((handle, view.downgrade()));
+                cx.update(|cx| {
+                    cx.global_mut::<InputIntent>().target = Some(view.downgrade());
+                });
                 Ok(())
             }
             Err(error) => {
@@ -170,6 +221,7 @@ pub(crate) fn recognize_input(
 }
 
 pub struct ResultWindow {
+    input_request: u64,
     manager: OcrManager,
     background: Rc<Background>,
     locale: Locale,
@@ -232,14 +284,8 @@ pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
     })
 }
 impl ResultWindow {
-    fn new(
-        raster: Raster,
-        mode: RecognitionMode,
-        background: Rc<Background>,
-        locale: Locale,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(input_request: u64, input: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (raster, mode, background, locale) = input;
         let weak = cx.entity().downgrade();
         let focus = cx.focus_handle();
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
@@ -248,13 +294,14 @@ impl ResultWindow {
             .detach();
         window.focus(&focus, cx);
         window.on_window_should_close(cx, move |_, cx| {
-            begin_input(cx);
             if let Some(view) = weak.upgrade() {
+                invalidate_window_input(&view, cx);
                 view.update(cx, |view, _| view.close());
             }
             true
         });
         let mut view = Self {
+            input_request,
             manager: OcrManager::new(),
             background,
             locale,
@@ -283,14 +330,9 @@ impl ResultWindow {
         self.error = None;
         self.pending = false;
     }
-    fn replace(
-        &mut self,
-        raster: Raster,
-        mode: RecognitionMode,
-        background: Rc<Background>,
-        locale: Locale,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace(&mut self, input_request: u64, input: Input, cx: &mut Context<Self>) {
+        let (raster, mode, background, locale) = input;
+        self.input_request = input_request;
         self.background = background;
         self.locale = locale;
         self.mode = mode;
@@ -304,7 +346,7 @@ impl ResultWindow {
         }
     }
     fn rerun(&mut self, mode: RecognitionMode, cx: &mut Context<Self>) {
-        begin_input(cx);
+        invalidate_window_input(&cx.entity(), cx);
         self.mode = mode;
         match self.manager.rerun(mode) {
             Ok(request) => self.submit(request, cx),
@@ -320,20 +362,21 @@ impl ResultWindow {
         self.error = None;
         self.copied = false;
         let id = request.id();
+        let input_request = self.input_request;
         let receiver = self.background.dispatch(request.run(Arc::new(WindowsOcr)));
         #[cfg(test)]
         {
             // GPUI's deterministic scheduler forbids a real Tokio worker waking its local task.
             // Core tests exercise async races; UI tests wait at this external executor boundary.
             if let Ok(result) = receiver.recv_blocking() {
-                self.accept(id, result, cx);
+                self.accept(input_request, id, result, cx);
             }
         }
         #[cfg(not(test))]
         cx.spawn(async move |this, cx| {
             if let Ok(result) = receiver.recv().await {
                 let _ = this.update(cx, |view, cx| {
-                    view.accept(id, result, cx);
+                    view.accept(input_request, id, result, cx);
                 });
             }
         })
@@ -342,11 +385,12 @@ impl ResultWindow {
     }
     fn accept(
         &mut self,
+        input_request: u64,
         id: u64,
         result: anyhow::Result<RecognitionOutput>,
         cx: &mut Context<Self>,
     ) {
-        if !self.manager.is_current(id) {
+        if self.input_request != input_request || !self.manager.is_current(id) {
             return;
         }
         self.pending = false;
@@ -586,6 +630,143 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use std::future::Future;
     #[gpui::test]
+    fn pr13_race_new_acquisition_cancels_old_recognition(cx: &mut gpui::TestAppContext) {
+        let (view, old) = pending_recognition(cx);
+        let cache = cx.read(|cx| view.read(cx).manager.image_weak().unwrap());
+        cx.update(begin_input);
+        assert!(
+            old.cancellation().is_cancelled(),
+            "old recognition still runs while B decodes"
+        );
+        assert!(!cx.read(|cx| view.read(cx).manager.is_current(old.id())));
+        view.update(cx, |view, _| {
+            let rerun = view.manager.rerun(RecognitionMode::Qr).unwrap();
+            assert!(view.manager.is_current(rerun.id()));
+            assert!(
+                std::sync::Weak::ptr_eq(&cache, &view.manager.image_weak().unwrap()),
+                "cancelling acquisition released the image needed for a mode rerun"
+            );
+        });
+    }
+    #[gpui::test]
+    fn pr13_race_new_input_preserves_pinned_windows_recognition(cx: &mut gpui::TestAppContext) {
+        let (view, old) = pending_recognition(cx);
+        let input = cx.read(|cx| view.read(cx).input_request);
+        let (handle, _) = window(cx, 0);
+        cx.update(|cx| {
+            handle.update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("pin-result", cx);
+            })
+        })
+        .unwrap();
+        cx.update(begin_input);
+        assert!(
+            !old.cancellation().is_cancelled(),
+            "another input cancelled pinned A"
+        );
+        view.update(cx, |view, cx| {
+            view.accept(
+                input,
+                old.id(),
+                Ok(RecognitionOutput {
+                    text: "pinned OCR A".into(),
+                    qr: vec![],
+                    engine: "controlled worker".into(),
+                    mode: RecognitionMode::Text,
+                    elapsed: std::time::Duration::ZERO,
+                }),
+                cx,
+            );
+            assert_eq!(view.display_text(), "pinned OCR A");
+        });
+    }
+    #[gpui::test]
+    fn pr13_race_old_success_is_discarded_while_new_image_decodes(cx: &mut gpui::TestAppContext) {
+        let (view, old) = pending_recognition(cx);
+        let input = cx.read(|cx| view.read(cx).input_request);
+        cx.update(begin_input);
+        view.update(cx, |view, cx| {
+            view.accept(
+                input,
+                old.id(),
+                Ok(RecognitionOutput {
+                    text: "old OCR A".into(),
+                    qr: vec![],
+                    engine: "controlled worker".into(),
+                    mode: RecognitionMode::Text,
+                    elapsed: std::time::Duration::ZERO,
+                }),
+                cx,
+            );
+            assert!(
+                view.output.is_none(),
+                "old OCR A filled the result while B decodes"
+            );
+        });
+    }
+    #[gpui::test]
+    fn pr13_race_old_error_is_discarded_after_new_acquisition(cx: &mut gpui::TestAppContext) {
+        let (view, old) = pending_recognition(cx);
+        let input = cx.read(|cx| view.read(cx).input_request);
+        cx.update(begin_input);
+        view.update(cx, |view, cx| {
+            view.accept(
+                input,
+                old.id(),
+                Err(anyhow::anyhow!("old OCR A failed")),
+                cx,
+            );
+            assert!(
+                view.error.is_none(),
+                "old OCR error filled the result while B decodes"
+            );
+        });
+    }
+    #[gpui::test]
+    fn pr13_race_result_requires_its_windows_input_identity(cx: &mut gpui::TestAppContext) {
+        let (view, current) = pending_recognition(cx);
+        view.update(cx, |view, cx| {
+            assert!(view.manager.is_current(current.id()));
+            view.accept(
+                view.input_request + 1,
+                current.id(),
+                Err(anyhow::anyhow!("another input failed")),
+                cx,
+            );
+            assert!(
+                view.error.is_none(),
+                "task identity alone accepted another input's response"
+            );
+        });
+    }
+    fn pending_recognition(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<ResultWindow>, RecognitionRequest) {
+        cx.update(gpui_kit::init);
+        finish(
+            cx.update(|cx| {
+                recognize(
+                    raster(100),
+                    RecognitionMode::Qr,
+                    Rc::new(Background::new().unwrap()),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        let (_, view) = window(cx, 0);
+        let request = view.update(cx, |view, _| {
+            view.output = None;
+            view.error = None;
+            view.pending = true;
+            view.manager.rerun(RecognitionMode::Text).unwrap()
+        });
+        (view, request)
+    }
+    #[gpui::test]
     fn superseded_window_open_drops_old_input(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);
         let background = Rc::new(Background::new().unwrap());
@@ -660,10 +841,13 @@ mod tests {
         let background = Rc::new(Background::new().unwrap());
         let (_, cx) = cx.add_window_view(move |w, cx| {
             ResultWindow::new(
-                raster(255),
-                RecognitionMode::Qr,
-                background,
-                Locale::English,
+                0,
+                (
+                    raster(255),
+                    RecognitionMode::Qr,
+                    background,
+                    Locale::English,
+                ),
                 w,
                 cx,
             )

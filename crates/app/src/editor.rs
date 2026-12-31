@@ -18,6 +18,7 @@ use vane_core::{
     editor::{EditorLifecycle, EditorScene, Filter, Point, RasterExport, Style, Tool},
     i18n::{Catalog, Locale},
     ports::Raster,
+    recognition::RecognitionMode,
     runtime::Background,
     theme::Palette,
 };
@@ -39,9 +40,62 @@ gpui::actions!(
 );
 /// Final integration registers the real offline recognition implementation here.
 pub type RecognitionCallback =
-    fn(u64, Raster, bool, Rc<Background>, Locale, &mut App) -> Task<anyhow::Result<()>>;
+    fn(u64, Raster, RecognitionMode, Rc<Background>, Locale, &mut App) -> Task<anyhow::Result<()>>;
 pub struct RecognitionHook(pub RecognitionCallback);
 impl Global for RecognitionHook {}
+
+struct ToolControl {
+    tool: Tool,
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    shortcut: &'static str,
+}
+
+const TOOL_CONTROLS: [ToolControl; 6] = [
+    ToolControl {
+        tool: Tool::Rectangle,
+        id: "tool-rectangle",
+        label: "editor_rectangle",
+        icon: "▭",
+        shortcut: "r",
+    },
+    ToolControl {
+        tool: Tool::Arrow,
+        id: "tool-arrow",
+        label: "editor_arrow",
+        icon: "↗",
+        shortcut: "a",
+    },
+    ToolControl {
+        tool: Tool::Pen,
+        id: "tool-pen",
+        label: "editor_pen",
+        icon: "∿",
+        shortcut: "p",
+    },
+    ToolControl {
+        tool: Tool::Highlighter,
+        id: "tool-highlighter",
+        label: "editor_highlighter",
+        icon: "━",
+        shortcut: "h",
+    },
+    ToolControl {
+        tool: Tool::Text,
+        id: "tool-text",
+        label: "editor_text",
+        icon: "T",
+        shortcut: "t",
+    },
+    ToolControl {
+        tool: Tool::Redact,
+        id: "tool-redact",
+        label: "editor_redact",
+        icon: "▧",
+        shortcut: "m",
+    },
+];
 struct Editors {
     lifecycle: EditorLifecycle,
     views: BTreeMap<u64, (AnyWindowHandle, WeakEntity<Editor>)>,
@@ -232,7 +286,7 @@ impl TextEditing {
 enum ExportAction {
     Copy,
     Save,
-    Recognize(bool),
+    Recognize(RecognitionMode),
 }
 pub struct Editor {
     id: u64,
@@ -764,12 +818,12 @@ impl Editor {
                 }
                 match result {
                     Ok(Ok(Some(raster))) => {
-                        if let (ExportAction::Recognize(qr), Some(request)) = (action, request) {
+                        if let (ExportAction::Recognize(mode), Some(request)) = (action, request) {
                             if let Some(hook) = cx.try_global::<RecognitionHook>().map(|h| h.0) {
                                 let task = hook(
                                     request,
                                     raster,
-                                    qr,
+                                    mode,
                                     view.background.clone(),
                                     view.locale,
                                     cx,
@@ -1139,26 +1193,15 @@ impl Editor {
         bar
     }
 }
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-        let viewport = window.viewport_size();
-        let fit = ((f32::from(viewport.width) - 80.) / self.source.width as f32)
-            .min((f32::from(viewport.height) - 180.) / self.source.height as f32)
-            .max(0.01);
-        self.zoom = (fit * self.zoom_adjust).max(0.01);
-        let zoom = self.zoom;
-        let canvas_width = self.source.width as f32 * zoom;
-        let canvas_height = self.source.height as f32 * zoom;
-        let pinned = cx.global::<Editors>().lifecycle.is_pinned(self.id);
-        let palette = crate::appearance::palette(window, cx);
-        let weak = cx.weak_entity();
-        let menu_weak = weak.clone();
+impl Editor {
+    fn recognition_menu(&self, palette: Palette, cx: &Context<Self>) -> DropdownButton {
+        use gpui_kit::component::menu::PopupMenuItem;
+        let menu_weak = cx.weak_entity();
         let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
         let ignore_label = self.text("editor_ignore_annotations");
-        let recognition = DropdownButton::new("editor-recognition-dropdown")
+        DropdownButton::new("editor-recognition-dropdown")
             .button(
                 pill(
                     "editor-recognize",
@@ -1168,9 +1211,9 @@ impl Render for Editor {
                     cx,
                 )
                 .disabled(self.busy)
-                .on_click(
-                    cx.listener(|v, _, w, cx| v.export(ExportAction::Recognize(false), w, cx)),
-                ),
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                })),
             )
             .dropdown_menu(move |menu, _, _| {
                 let text = menu_weak.clone();
@@ -1178,14 +1221,16 @@ impl Render for Editor {
                 let toggle = menu_weak.clone();
                 menu.item(
                     PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
-                        let _ = text
-                            .update(cx, |v, cx| v.export(ExportAction::Recognize(false), w, cx));
+                        let _ = text.update(cx, |v, cx| {
+                            v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                        });
                     }),
                 )
                 .item(
                     PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
-                        let _ =
-                            qr.update(cx, |v, cx| v.export(ExportAction::Recognize(true), w, cx));
+                        let _ = qr.update(cx, |v, cx| {
+                            v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
+                        });
                     }),
                 )
                 .separator()
@@ -1199,7 +1244,184 @@ impl Render for Editor {
                             });
                         }),
                 )
+            })
+    }
+
+    fn toolbar(&self, window: &Window, palette: Palette, cx: &Context<Self>) -> gpui::Div {
+        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+        let weak = cx.weak_entity();
+        let mut dock = div()
+            .debug_selector(|| "editor-tool-dock".into())
+            .occlude()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p_2()
+            .rounded_full()
+            .bg(rgb(palette.canvas))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .shadow_lg();
+        for control in &TOOL_CONTROLS {
+            let tool = control.tool;
+            let hint = format!(
+                "{} · {}",
+                self.text(control.label),
+                control.shortcut.to_uppercase()
+            );
+            dock = dock.child(
+                editor_button(control.id, control.icon, self.tool == tool, palette, cx)
+                    .tooltip(hint)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |v, _, w, cx| v.choose_tool(tool, w, cx))),
+            );
+        }
+        let zoom_view = weak.clone();
+        let more_view = weak.clone();
+        let delete_label = self.text("editor_delete");
+        let clear_label = self.text("editor_clear");
+        let can_delete = self.selected.is_some() && self.editing.is_none();
+        let can_clear = !self.document.scene.nodes.is_empty();
+        let zoom_label = self.text("editor_fit");
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                editor_button("editor-undo", "↶", false, palette, cx)
+                    .disabled(!self.document.can_undo())
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.finish_text(w, cx);
+                        v.document.undo();
+                        v.selected = None;
+                        v.changed(cx);
+                    })),
+            )
+            .child(
+                editor_button("editor-redo", "↷", false, palette, cx)
+                    .disabled(!self.document.can_redo())
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.finish_text(w, cx);
+                        v.document.redo();
+                        v.selected = None;
+                        v.changed(cx);
+                    })),
+            )
+            .child(
+                div().debug_selector(|| "editor-zoom-menu".into()).child(
+                    editor_button(
+                        "editor-zoom",
+                        format!("{:.0}% ▾", self.zoom * window.scale_factor() * 100.),
+                        false,
+                        palette,
+                        cx,
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let out = zoom_view.clone();
+                        let fit = zoom_view.clone();
+                        let zoom_in = zoom_view.clone();
+                        menu.item(PopupMenuItem::new("−").on_click(move |_, _, cx| {
+                            let _ = out.update(cx, |v, cx| {
+                                v.zoom_adjust = (v.zoom_adjust / 1.2).max(0.2);
+                                cx.notify();
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new(zoom_label.clone()).on_click(move |_, _, cx| {
+                                let _ = fit.update(cx, |v, cx| {
+                                    v.zoom_adjust = 1.;
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .item(PopupMenuItem::new("+").on_click(move |_, _, cx| {
+                            let _ = zoom_in.update(cx, |v, cx| {
+                                v.zoom_adjust = (v.zoom_adjust * 1.2).min(4.);
+                                cx.notify();
+                            });
+                        }))
+                    }),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "editor-more-menu".into()).child(
+                    editor_button(
+                        "editor-more",
+                        format!("{} ▾", self.text("editor_more")),
+                        false,
+                        palette,
+                        cx,
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let delete = more_view.clone();
+                        let clear = more_view.clone();
+                        menu.item(
+                            PopupMenuItem::new(delete_label.clone())
+                                .disabled(!can_delete)
+                                .on_click(move |_, w, cx| {
+                                    let _ = delete.update(cx, |v, cx| v.delete(w, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(clear_label.clone())
+                                .disabled(!can_clear)
+                                .on_click(move |_, w, cx| {
+                                    let _ = clear.update(cx, |v, cx| {
+                                        v.finish_text(w, cx);
+                                        v.document.edit(EditorScene::clear);
+                                        v.selected = None;
+                                        v.changed(cx);
+                                    });
+                                }),
+                        )
+                    }),
+                ),
+            );
+        dock = dock
+            .child(
+                div().debug_selector(|| "editor-style-toggle".into()).child(
+                    editor_button(
+                        "editor-styles",
+                        self.text("editor_styles"),
+                        self.show_styles,
+                        palette,
+                        cx,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.show_styles = !v.show_styles;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .child(actions)
+            .when(self.show_styles, |dock| {
+                dock.child(
+                    div()
+                        .absolute()
+                        .bottom(px(64.))
+                        .left_0()
+                        .child(self.styles_bar(palette, cx)),
+                )
             });
+        dock
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let fit = ((f32::from(viewport.width) - 80.) / self.source.width as f32)
+            .min((f32::from(viewport.height) - 180.) / self.source.height as f32)
+            .max(0.01);
+        self.zoom = (fit * self.zoom_adjust).max(0.01);
+        let zoom = self.zoom;
+        let canvas_width = self.source.width as f32 * zoom;
+        let canvas_height = self.source.height as f32 * zoom;
+        let pinned = cx.global::<Editors>().lifecycle.is_pinned(self.id);
+        let palette = crate::appearance::palette(window, cx);
+        let weak = cx.weak_entity();
+        let recognition = self.recognition_menu(palette, cx);
         let top = div()
             .flex()
             .h(px(52.))
@@ -1412,160 +1634,7 @@ impl Render for Editor {
                 );
             }
         }
-        let mut dock = div()
-            .debug_selector(|| "editor-tool-dock".into())
-            .occlude()
-            .relative()
-            .flex()
-            .items_center()
-            .gap_1()
-            .p_2()
-            .rounded_full()
-            .bg(rgb(palette.canvas))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .shadow_lg();
-        for (tool, id, key) in [
-            (Tool::Rectangle, "tool-rectangle", "editor_rectangle"),
-            (Tool::Arrow, "tool-arrow", "editor_arrow"),
-            (Tool::Pen, "tool-pen", "editor_pen"),
-            (Tool::Highlighter, "tool-highlighter", "editor_highlighter"),
-            (Tool::Text, "tool-text", "editor_text"),
-            (Tool::Redact, "tool-redact", "editor_redact"),
-        ] {
-            dock = dock.child(
-                editor_button(id, self.text(key), self.tool == tool, palette, cx)
-                    .disabled(self.busy)
-                    .on_click(cx.listener(move |v, _, w, cx| v.choose_tool(tool, w, cx))),
-            );
-        }
-        let zoom_view = weak.clone();
-        let more_view = weak.clone();
-        let delete_label = self.text("editor_delete");
-        let clear_label = self.text("editor_clear");
-        let can_delete = self.selected.is_some() && self.editing.is_none();
-        let can_clear = !self.document.scene.nodes.is_empty();
-        let zoom_label = self.text("editor_fit");
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                editor_button("editor-undo", "↶", false, palette, cx)
-                    .disabled(!self.document.can_undo())
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.finish_text(w, cx);
-                        v.document.undo();
-                        v.selected = None;
-                        v.changed(cx);
-                    })),
-            )
-            .child(
-                editor_button("editor-redo", "↷", false, palette, cx)
-                    .disabled(!self.document.can_redo())
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.finish_text(w, cx);
-                        v.document.redo();
-                        v.selected = None;
-                        v.changed(cx);
-                    })),
-            )
-            .child(
-                div().debug_selector(|| "editor-zoom-menu".into()).child(
-                    editor_button(
-                        "editor-zoom",
-                        format!("{:.0}% ▾", self.zoom * window.scale_factor() * 100.),
-                        false,
-                        palette,
-                        cx,
-                    )
-                    .dropdown_menu(move |menu, _, _| {
-                        let out = zoom_view.clone();
-                        let fit = zoom_view.clone();
-                        let zoom_in = zoom_view.clone();
-                        menu.item(PopupMenuItem::new("−").on_click(move |_, _, cx| {
-                            let _ = out.update(cx, |v, cx| {
-                                v.zoom_adjust = (v.zoom_adjust / 1.2).max(0.2);
-                                cx.notify();
-                            });
-                        }))
-                        .item(
-                            PopupMenuItem::new(zoom_label.clone()).on_click(move |_, _, cx| {
-                                let _ = fit.update(cx, |v, cx| {
-                                    v.zoom_adjust = 1.;
-                                    cx.notify();
-                                });
-                            }),
-                        )
-                        .item(PopupMenuItem::new("+").on_click(move |_, _, cx| {
-                            let _ = zoom_in.update(cx, |v, cx| {
-                                v.zoom_adjust = (v.zoom_adjust * 1.2).min(4.);
-                                cx.notify();
-                            });
-                        }))
-                    }),
-                ),
-            )
-            .child(
-                div().debug_selector(|| "editor-more-menu".into()).child(
-                    editor_button(
-                        "editor-more",
-                        format!("{} ▾", self.text("editor_more")),
-                        false,
-                        palette,
-                        cx,
-                    )
-                    .dropdown_menu(move |menu, _, _| {
-                        let delete = more_view.clone();
-                        let clear = more_view.clone();
-                        menu.item(
-                            PopupMenuItem::new(delete_label.clone())
-                                .disabled(!can_delete)
-                                .on_click(move |_, w, cx| {
-                                    let _ = delete.update(cx, |v, cx| v.delete(w, cx));
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(clear_label.clone())
-                                .disabled(!can_clear)
-                                .on_click(move |_, w, cx| {
-                                    let _ = clear.update(cx, |v, cx| {
-                                        v.finish_text(w, cx);
-                                        v.document.edit(EditorScene::clear);
-                                        v.selected = None;
-                                        v.changed(cx);
-                                    });
-                                }),
-                        )
-                    }),
-                ),
-            );
-        dock = dock
-            .child(
-                div().debug_selector(|| "editor-style-toggle".into()).child(
-                    editor_button(
-                        "editor-styles",
-                        self.text("editor_styles"),
-                        self.show_styles,
-                        palette,
-                        cx,
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.show_styles = !v.show_styles;
-                        cx.notify();
-                    })),
-                ),
-            )
-            .child(actions)
-            .when(self.show_styles, |dock| {
-                dock.child(
-                    div()
-                        .absolute()
-                        .bottom(px(64.))
-                        .left_0()
-                        .child(self.styles_bar(palette, cx)),
-                )
-            });
+        let dock = self.toolbar(window, palette, cx);
         let bottom = div()
             .absolute()
             .bottom(px(16.))
@@ -1672,15 +1741,10 @@ impl Render for Editor {
                 if e.keystroke.modifiers.control || e.keystroke.modifiers.alt {
                     return;
                 }
-                let tool = match e.keystroke.key.as_str() {
-                    "r" => Some(Tool::Rectangle),
-                    "a" => Some(Tool::Arrow),
-                    "p" => Some(Tool::Pen),
-                    "h" => Some(Tool::Highlighter),
-                    "t" => Some(Tool::Text),
-                    "m" => Some(Tool::Redact),
-                    _ => None,
-                };
+                let tool = TOOL_CONTROLS
+                    .iter()
+                    .find(|control| control.shortcut == e.keystroke.key.as_str())
+                    .map(|control| control.tool);
                 if let Some(tool) = tool {
                     v.choose_tool(tool, w, cx);
                     cx.stop_propagation();
@@ -1727,7 +1791,19 @@ mod tests {
         NewInput,
         Close,
         Rerun,
+        PinnedClose,
+        PinnedRerun,
         None,
+    }
+    #[gpui::test]
+    fn pr13_race_pinned_close_keeps_another_windows_editor_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::PinnedClose, false);
+    }
+    #[gpui::test]
+    fn pr13_race_pinned_mode_change_keeps_another_windows_editor_export(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        delayed_editor_export(cx, ExportSupersession::PinnedRerun, false);
     }
     fn delayed_editor_export(
         cx: &mut gpui::TestAppContext,
@@ -1741,22 +1817,7 @@ mod tests {
                 delivery: Some(receiver),
                 worker: None,
             });
-            cx.set_global(RecognitionHook(
-                |request, raster, qr, background, locale, cx| {
-                    crate::recognition::recognize_input(
-                        request,
-                        raster,
-                        if qr {
-                            vane_core::recognition::RecognitionMode::Qr
-                        } else {
-                            vane_core::recognition::RecognitionMode::Text
-                        },
-                        background,
-                        locale,
-                        cx,
-                    )
-                },
-            ));
+            cx.set_global(RecognitionHook(crate::recognition::recognize_input));
         });
         let background = view.read_with(cx, |v, _| v.background.clone());
         let submit_new = |cx: &mut gpui::VisualTestContext| {
@@ -1782,22 +1843,49 @@ mod tests {
         };
         if matches!(
             supersession,
-            ExportSupersession::Close | ExportSupersession::Rerun
+            ExportSupersession::Close
+                | ExportSupersession::Rerun
+                | ExportSupersession::PinnedClose
+                | ExportSupersession::PinnedRerun
         ) {
             submit_new(cx);
         }
+        let pinned = if matches!(
+            supersession,
+            ExportSupersession::PinnedClose | ExportSupersession::PinnedRerun
+        ) {
+            let result = *cx.windows().last().unwrap();
+            cx.update(|_, cx| {
+                result.update(cx, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("pin-result", cx);
+                })
+            })
+            .unwrap();
+            submit_new(cx);
+            assert_eq!(cx.windows().len(), 3, "editor plus pinned A and reusable B");
+            Some(result)
+        } else {
+            None
+        };
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
-                v.export(ExportAction::Recognize(true), window, cx)
+                v.export(ExportAction::Recognize(RecognitionMode::Qr), window, cx)
             });
         });
         assert!(view.read_with(cx, |v, _| v.busy));
         match supersession {
             ExportSupersession::NewInput => submit_new(cx),
-            ExportSupersession::Close | ExportSupersession::Rerun => {
-                let result = *cx.windows().last().unwrap();
+            ExportSupersession::Close
+            | ExportSupersession::Rerun
+            | ExportSupersession::PinnedClose
+            | ExportSupersession::PinnedRerun => {
+                let result = pinned.unwrap_or_else(|| *cx.windows().last().unwrap());
                 let mut result_cx = gpui::VisualTestContext::from_window(result, cx);
-                if matches!(supersession, ExportSupersession::Close) {
+                if matches!(
+                    supersession,
+                    ExportSupersession::Close | ExportSupersession::PinnedClose
+                ) {
                     assert!(result_cx.simulate_close());
                     drop(result_cx);
                     cx.update(|_, cx| result.update(cx, |_, window, _| window.remove_window()))
@@ -1829,7 +1917,12 @@ mod tests {
         eprintln!("newer recognition source=200; source after older editor export={actual}");
         assert_eq!(
             actual,
-            if matches!(supersession, ExportSupersession::None) {
+            if matches!(
+                supersession,
+                ExportSupersession::None
+                    | ExportSupersession::PinnedClose
+                    | ExportSupersession::PinnedRerun
+            ) {
                 255
             } else {
                 200

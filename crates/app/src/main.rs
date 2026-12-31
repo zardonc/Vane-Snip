@@ -80,22 +80,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.set_global(editor::RecognitionHook(
-                |request, raster, qr, background, locale, cx| {
-                    recognition::recognize_input(
-                        request,
-                        raster,
-                        if qr {
-                            vane_core::recognition::RecognitionMode::Qr
-                        } else {
-                            vane_core::recognition::RecognitionMode::Text
-                        },
-                        background,
-                        locale,
-                        cx,
-                    )
-                },
-            ));
+            cx.set_global(editor::RecognitionHook(recognition::recognize_input));
             if editor_smoke_test {
                 cx.set_quit_mode(gpui::QuitMode::Explicit);
                 let task = editor::smoke(background.clone(), locale, cx);

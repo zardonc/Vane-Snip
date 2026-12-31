@@ -308,17 +308,20 @@ impl Shell {
     pub(crate) fn capture_window(&self) -> Option<gpui::AnyWindowHandle> {
         self.active.as_ref()?.borrow().windows.first().copied()
     }
-    fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_image_path(
+        &self,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> anyhow::Result<Option<std::path::PathBuf>> {
         #[cfg(test)]
-        let path = if cx.has_global::<tests::FileChoice>() {
-            cx.global_mut::<tests::FileChoice>().0.take().unwrap()
-        } else {
-            native::hwnd(window)
-                .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()))
-        };
-        #[cfg(not(test))]
-        let path = native::hwnd(window)
-            .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()));
+        if _cx.has_global::<tests::FileChoice>() {
+            return _cx.global_mut::<tests::FileChoice>().0.take().unwrap();
+        }
+        native::hwnd(window)
+            .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()))
+    }
+    fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.choose_image_path(window, cx);
         match path {
             Ok(Some(path)) => {
                 let request = self.begin_input(cx);

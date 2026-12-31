@@ -25,8 +25,11 @@ Copy/Save exports do not advance recognition identity.
 Result close and mode rerun invalidate only acquisition targeting that result.
 Pinning detaches its pending acquisition target without advancing the input
 identity, even when export started before pinning. Delivery reuses another
-unpinned result or opens a new window. Unpinning does not reclaim detached
-acquisition ownership. Clipboard,
+unpinned result or opens a new window. Pin changes recompute the target using
+the same newest-unpinned-window rule as acquisition and delivery. If unpinning
+makes a window the target again, its close or mode rerun invalidates the pending
+input. Unpinning an older window cannot take ownership from a newer unpinned
+window. Pin changes alone preserve the input identity. Clipboard,
 decode and asynchronous window-open completions reject obsolete identities;
 the startup queue retains only the newest current replacement.
 Recognition failures are displayed in the result window. Mode changes cancel

@@ -41,6 +41,27 @@ struct InputIntent {
 }
 impl Global for InputIntent {}
 
+/// Keep acquisition ownership and eventual delivery on the same newest unpinned window.
+/// A pin callback already mutably borrows its view, so use its new state directly.
+fn reusable_window(
+    cx: &App,
+    pin_change: Option<(&Entity<ResultWindow>, bool)>,
+) -> Option<(AnyWindowHandle, Entity<ResultWindow>)> {
+    let registry = cx.try_global::<RecognitionWindows>()?.0.borrow();
+    let live = cx.windows();
+    registry.windows.iter().rev().find_map(|(handle, weak)| {
+        if !live.contains(handle) {
+            return None;
+        }
+        let view = weak.upgrade()?;
+        let pinned = match pin_change {
+            Some((changed, pinned)) if *changed == view => pinned,
+            _ => view.read(cx).pinned,
+        };
+        (!pinned).then_some((*handle, view))
+    })
+}
+
 /// Reserve identity before acquisition, or when a capture/editor submits pixels.
 pub(crate) fn begin_input(cx: &mut App) -> u64 {
     if !cx.has_global::<InputIntent>() {
@@ -54,16 +75,8 @@ pub(crate) fn begin_input(cx: &mut App) -> u64 {
     intent.target = None;
     let request = intent.request;
     if cx.has_global::<RecognitionWindows>() {
-        let target = {
-            let mut registry = cx.global::<RecognitionWindows>().0.borrow_mut();
-            registry.waiting = None;
-            let live = cx.windows();
-            registry.windows.iter().rev().find_map(|(handle, view)| {
-                let view = view.upgrade()?;
-                (live.contains(handle) && !view.read(cx).pinned).then_some(view)
-            })
-        };
-        if let Some(view) = target {
+        cx.global::<RecognitionWindows>().0.borrow_mut().waiting = None;
+        if let Some((_, view)) = reusable_window(cx, None) {
             cx.global_mut::<InputIntent>().target = Some(view.downgrade());
             view.update(cx, |view, cx| {
                 view.input_request = request;
@@ -150,20 +163,19 @@ pub(crate) fn recognize_input(
         state
             .windows
             .retain(|(handle, view)| live_windows.contains(handle) && view.upgrade().is_some());
-        for (handle, view) in state.windows.iter().rev() {
-            if let Some(view) = view.upgrade()
-                && !view.read(cx).pinned
-            {
-                let result = handle.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.replace(request, (raster, mode, background, locale), cx)
-                    });
-                    window.activate_window();
-                });
-                cx.global_mut::<InputIntent>().target = Some(view.downgrade());
-                return Task::ready(result.map(|_| ()));
-            }
-        }
+    }
+    if let Some((handle, view)) = reusable_window(cx, None) {
+        let result = handle.update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.replace(request, (raster, mode, background, locale), cx)
+            });
+            window.activate_window();
+        });
+        cx.global_mut::<InputIntent>().target = Some(view.downgrade());
+        return Task::ready(result.map(|_| ()));
+    }
+    {
+        let mut state = registry.borrow_mut();
         if state.opening {
             state.waiting = Some((request, (raster, mode, background, locale)));
             return Task::ready(Ok(()));
@@ -441,9 +453,10 @@ impl Render for ResultWindow {
             .checked(self.pinned)
             .on_click(cx.listener(|view, checked, _, cx| {
                 view.pinned = *checked;
-                // Pinning retains this source; pending acquisition must route elsewhere.
-                if view.pinned && owns_window_input(&cx.entity(), cx) {
-                    cx.global_mut::<InputIntent>().target = None;
+                if cx.has_global::<InputIntent>() {
+                    let target = reusable_window(cx, Some((&cx.entity(), view.pinned)));
+                    cx.global_mut::<InputIntent>().target =
+                        target.map(|(_, view)| view.downgrade());
                 }
                 cx.notify();
             }));

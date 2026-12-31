@@ -1808,6 +1808,11 @@ mod tests {
         PinnedRerun,
         PinDuringClose,
         PinDuringRerun,
+        UnpinDuringClose,
+        UnpinDuringRerun,
+        UnpinDuringDelivery,
+        UnpinOlderClose,
+        UnpinOlderRerun,
         None,
     }
     #[gpui::test]
@@ -1827,6 +1832,26 @@ mod tests {
     #[gpui::test]
     fn pr13_new_pin_after_export_then_mode_change_preserves_input(cx: &mut gpui::TestAppContext) {
         delayed_editor_export(cx, ExportSupersession::PinDuringRerun, false);
+    }
+    #[gpui::test]
+    fn pr13_unpin_close_discards_pending_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::UnpinDuringClose, false);
+    }
+    #[gpui::test]
+    fn pr13_unpin_mode_change_discards_pending_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::UnpinDuringRerun, false);
+    }
+    #[gpui::test]
+    fn pr13_unpin_alone_preserves_pending_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::UnpinDuringDelivery, false);
+    }
+    #[gpui::test]
+    fn pr13_unpin_older_close_preserves_newer_windows_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::UnpinOlderClose, false);
+    }
+    #[gpui::test]
+    fn pr13_unpin_older_mode_change_preserves_newer_windows_export(cx: &mut gpui::TestAppContext) {
+        delayed_editor_export(cx, ExportSupersession::UnpinOlderRerun, false);
     }
     fn delayed_editor_export(
         cx: &mut gpui::TestAppContext,
@@ -1872,12 +1897,20 @@ mod tests {
                 | ExportSupersession::PinnedRerun
                 | ExportSupersession::PinDuringClose
                 | ExportSupersession::PinDuringRerun
+                | ExportSupersession::UnpinDuringClose
+                | ExportSupersession::UnpinDuringRerun
+                | ExportSupersession::UnpinDuringDelivery
+                | ExportSupersession::UnpinOlderClose
+                | ExportSupersession::UnpinOlderRerun
         ) {
             submit_new(cx);
         }
         let pinned = if matches!(
             supersession,
-            ExportSupersession::PinnedClose | ExportSupersession::PinnedRerun
+            ExportSupersession::PinnedClose
+                | ExportSupersession::PinnedRerun
+                | ExportSupersession::UnpinOlderClose
+                | ExportSupersession::UnpinOlderRerun
         ) {
             let result = *cx.windows().last().unwrap();
             cx.update(|_, cx| {
@@ -1901,13 +1934,38 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.busy));
         if matches!(
             supersession,
-            ExportSupersession::PinDuringClose | ExportSupersession::PinDuringRerun
+            ExportSupersession::UnpinOlderClose | ExportSupersession::UnpinOlderRerun
+        ) {
+            cx.update(|_, cx| {
+                pinned.unwrap().update(cx, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("pin-result", cx);
+                })
+            })
+            .unwrap();
+        }
+        if matches!(
+            supersession,
+            ExportSupersession::PinDuringClose
+                | ExportSupersession::PinDuringRerun
+                | ExportSupersession::UnpinDuringClose
+                | ExportSupersession::UnpinDuringRerun
+                | ExportSupersession::UnpinDuringDelivery
         ) {
             let result = *cx.windows().last().unwrap();
             cx.update(|_, cx| {
                 result.update(cx, |_, window, cx| {
                     window.render_frame(cx);
                     window.click("pin-result", cx);
+                    if matches!(
+                        supersession,
+                        ExportSupersession::UnpinDuringClose
+                            | ExportSupersession::UnpinDuringRerun
+                            | ExportSupersession::UnpinDuringDelivery
+                    ) {
+                        window.render_frame(cx);
+                        window.click("pin-result", cx);
+                    }
                 })
             })
             .unwrap();
@@ -1919,7 +1977,11 @@ mod tests {
             | ExportSupersession::PinnedClose
             | ExportSupersession::PinnedRerun
             | ExportSupersession::PinDuringClose
-            | ExportSupersession::PinDuringRerun => {
+            | ExportSupersession::PinDuringRerun
+            | ExportSupersession::UnpinDuringClose
+            | ExportSupersession::UnpinDuringRerun
+            | ExportSupersession::UnpinOlderClose
+            | ExportSupersession::UnpinOlderRerun => {
                 let result = pinned.unwrap_or_else(|| *cx.windows().last().unwrap());
                 let mut result_cx = gpui::VisualTestContext::from_window(result, cx);
                 if matches!(
@@ -1927,6 +1989,8 @@ mod tests {
                     ExportSupersession::Close
                         | ExportSupersession::PinnedClose
                         | ExportSupersession::PinDuringClose
+                        | ExportSupersession::UnpinDuringClose
+                        | ExportSupersession::UnpinOlderClose
                 ) {
                     assert!(result_cx.simulate_close());
                     drop(result_cx);
@@ -1934,7 +1998,10 @@ mod tests {
                         .unwrap();
                 } else if matches!(
                     supersession,
-                    ExportSupersession::PinnedRerun | ExportSupersession::PinDuringRerun
+                    ExportSupersession::PinnedRerun
+                        | ExportSupersession::PinDuringRerun
+                        | ExportSupersession::UnpinDuringRerun
+                        | ExportSupersession::UnpinOlderRerun
                 ) {
                     result_cx.dispatch_action(crate::recognition::ExtractText);
                     result_cx.update(|window, cx| {
@@ -1946,7 +2013,7 @@ mod tests {
                     result_cx.dispatch_action(crate::recognition::DecodeQr);
                 }
             }
-            ExportSupersession::None => {}
+            ExportSupersession::None | ExportSupersession::UnpinDuringDelivery => {}
         }
         let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
         let old_export = worker.recv_blocking().unwrap();
@@ -1961,11 +2028,21 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(cx, |v, _| v.busy));
         assert!(view.read_with(cx, |v, _| v.error.is_none()));
-        if matches!(supersession, ExportSupersession::Close) {
+        if matches!(
+            supersession,
+            ExportSupersession::Close | ExportSupersession::UnpinDuringClose
+        ) {
             assert_eq!(cx.windows().len(), 1, "obsolete export reopened the result");
             return;
         }
         let actual = cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().1.rgba[0]);
+        if matches!(supersession, ExportSupersession::UnpinDuringRerun) {
+            assert_eq!(
+                cx.update(|_, cx| crate::recognition::latest_input(cx).unwrap().0),
+                RecognitionMode::Text,
+                "obsolete export changed the user's rerun mode"
+            );
+        }
         eprintln!("newer recognition source=200; source after older editor export={actual}");
         assert_eq!(
             actual,
@@ -1976,6 +2053,9 @@ mod tests {
                     | ExportSupersession::PinnedRerun
                     | ExportSupersession::PinDuringClose
                     | ExportSupersession::PinDuringRerun
+                    | ExportSupersession::UnpinDuringDelivery
+                    | ExportSupersession::UnpinOlderClose
+                    | ExportSupersession::UnpinOlderRerun
             ) {
                 255
             } else {

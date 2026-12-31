@@ -276,3 +276,26 @@ Logs and exact-revision validation evidence are retained in ignored
 handlers with controlled worker delivery and chooser responses; they do not
 claim manual large-image or live-dialog race reproduction. The overlay render
 extraction suggestion remains nonblocking maintenance work.
+
+## Unpinning during export after 678fe8e
+
+Two further regressions drive export → Pin → Unpin → close or QR-to-Text rerun.
+They failed before the repair: delayed export reopened the closed result or
+replaced the newer mode's source with the exported raster. A third regression
+confirms Pin → Unpin alone still permits delivery. Two multi-window regressions
+confirm unpinning, closing or rerunning an older result cannot discard export
+to a newer unpinned result.
+
+Acquisition, pin-state changes and delayed delivery now share one selector for
+the newest live unpinned result. Pin and Unpin update input ownership without
+advancing the request; close and rerun can then supersede an export targeting
+the window that became reusable again. The selector uses the updated pin state
+directly while a pin callback mutably borrows its result entity. The file chooser
+also shares its native path between production and test builds; the controlled
+test response returns before native selection.
+
+Evidence and final validation are retained under ignored
+`target/implementation-evidence/pr13-unpin-input-repair`. New races are verified
+through actual GPUI controls and gated editor worker delivery, not manual native
+large-image timing. The existing overlay render extraction remains a nonblocking
+maintenance suggestion.

@@ -81,7 +81,8 @@ pub(crate) fn begin_input(cx: &mut App) -> u64 {
             view.update(cx, |view, cx| {
                 view.input_request = request;
                 view.manager.cancel();
-                view.output = None;
+                // Pinning during acquisition can still redirect the new image to another window.
+                // Keep completed output until replace starts recognition on this window.
                 view.error = None;
                 view.pending = false;
                 view.copied = false;
@@ -700,6 +701,56 @@ mod tests {
             );
             assert_eq!(view.display_text(), "pinned OCR A");
         });
+    }
+    #[gpui::test]
+    fn pin_during_export_keeps_completed_text_and_routes_new_image_separately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, old) = pending_recognition(cx);
+        view.update(cx, |view, cx| {
+            view.accept(
+                view.input_request,
+                old.id(),
+                Ok(RecognitionOutput {
+                    text: "completed OCR A".into(),
+                    qr: vec![],
+                    engine: "controlled worker".into(),
+                    mode: RecognitionMode::Text,
+                    elapsed: std::time::Duration::ZERO,
+                }),
+                cx,
+            );
+            assert_eq!(view.display_text(), "completed OCR A");
+        });
+        let request = cx.update(begin_input);
+        let (handle, _) = window(cx, 0);
+        cx.update(|cx| {
+            handle.update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("pin-result", cx);
+            })
+        })
+        .unwrap();
+        finish(
+            cx.update(|cx| {
+                recognize_input(
+                    request,
+                    raster(200),
+                    RecognitionMode::Qr,
+                    view.read(cx).background.clone(),
+                    Locale::English,
+                    cx,
+                )
+            }),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(
+            cx.read(|cx| view.read(cx).display_text()),
+            "completed OCR A"
+        );
+        assert_eq!(cx.read(|cx| latest_input(cx).unwrap().1.rgba[0]), 200);
     }
     #[gpui::test]
     fn pr13_race_old_success_is_discarded_while_new_image_decodes(cx: &mut gpui::TestAppContext) {

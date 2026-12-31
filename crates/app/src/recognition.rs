@@ -83,16 +83,19 @@ pub(crate) fn is_current_input(request: u64, cx: &App) -> bool {
     cx.has_global::<InputIntent>() && cx.global::<InputIntent>().request == request
 }
 
-/// Closing/rerunning A only supersedes acquisition destined for A, never B's input.
-fn invalidate_window_input(view: &Entity<ResultWindow>, cx: &mut App) {
-    let owns_input = cx.try_global::<InputIntent>().is_some_and(|intent| {
+fn owns_window_input(view: &Entity<ResultWindow>, cx: &App) -> bool {
+    cx.try_global::<InputIntent>().is_some_and(|intent| {
         intent
             .target
             .as_ref()
             .and_then(WeakEntity::upgrade)
             .is_some_and(|target| target == *view)
-    });
-    if owns_input {
+    })
+}
+
+/// Closing/rerunning A only supersedes acquisition destined for A, never B's input.
+fn invalidate_window_input(view: &Entity<ResultWindow>, cx: &mut App) {
+    if owns_window_input(view, cx) {
         let intent = cx.global_mut::<InputIntent>();
         intent.request = intent
             .request
@@ -438,6 +441,10 @@ impl Render for ResultWindow {
             .checked(self.pinned)
             .on_click(cx.listener(|view, checked, _, cx| {
                 view.pinned = *checked;
+                // Pinning retains this source; pending acquisition must route elsewhere.
+                if view.pinned && owns_window_input(&cx.entity(), cx) {
+                    cx.global_mut::<InputIntent>().target = None;
+                }
                 cx.notify();
             }));
         let mode = DropdownButton::new("result-mode")
@@ -901,6 +908,71 @@ mod tests {
             std::task::Poll::Ready(result) => result,
             std::task::Poll::Pending => panic!("window task remains pending"),
         }
+    }
+    #[gpui::test]
+    fn pr13_new_cancel_file_choice_preserves_result_and_pending_ocr(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = tempfile::tempdir().unwrap();
+        let database = vane_core::config::SettingsDatabase::open(root.path()).unwrap();
+        let preferences = database.load().unwrap();
+        let settings = vane_core::settings::SettingsService::new(database).unwrap();
+        let (tray, events) = crate::desktop::DesktopTray::new(Locale::English).unwrap();
+        let services = crate::shell::ShellServices {
+            background: Rc::new(Background::new().unwrap()),
+            settings,
+            preferences,
+            tray,
+            events,
+        };
+        let (_, visual) =
+            cx.add_window_view(move |window, cx| crate::shell::Shell::new(services, window, cx));
+        let shell = visual.update(|window, _| window.window_handle());
+        let (view, request) = pending_recognition(cx);
+        let input = cx.read(|cx| view.read(cx).input_request);
+        view.update(cx, |view, cx| {
+            view.accept(
+                input,
+                request.id(),
+                Ok(RecognitionOutput {
+                    text: "existing OCR".into(),
+                    qr: vec![],
+                    engine: "test".into(),
+                    mode: RecognitionMode::Text,
+                    elapsed: std::time::Duration::ZERO,
+                }),
+                cx,
+            );
+        });
+        cx.set_global(crate::shell::FileChoice(Some(Ok(None))));
+        cx.update(|cx| {
+            shell.update(cx, |_, window, cx| {
+                use gpui_kit::test::TestWindowExt;
+                window.render_frame(cx);
+                window.click("open-local-image", cx);
+            })
+        })
+        .unwrap();
+        view.update(cx, |view, _| {
+            assert_eq!(view.display_text(), "existing OCR")
+        });
+        let pending = view.update(cx, |view, _| {
+            view.pending = true;
+            view.manager.rerun(RecognitionMode::Text).unwrap()
+        });
+        cx.set_global(crate::shell::FileChoice(Some(Ok(None))));
+        cx.update(|cx| {
+            shell.update(cx, |_, window, cx| {
+                use gpui_kit::test::TestWindowExt;
+                window.render_frame(cx);
+                window.click("open-local-image", cx);
+            })
+        })
+        .unwrap();
+        view.update(cx, |view, _| {
+            assert!(view.pending);
+            assert!(view.manager.is_current(pending.id()));
+            assert_eq!(view.input_request, input);
+        });
     }
     fn window(
         cx: &gpui::TestAppContext,

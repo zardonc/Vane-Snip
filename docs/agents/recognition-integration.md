@@ -11,8 +11,9 @@ window; pinned windows retain their own image until close. A queued startup
 request retains only the latest replacement. Window creation failures return
 an error and drop queued images. The main image hub displays input failures;
 capture handoff releases frozen overlays and logs a failed native window open.
-`recognition::begin_input` reserves a global input request before Shell opens
-the image chooser or reads the clipboard. Shell checks that identity before
+`recognition::begin_input` reserves a global input request after Shell selects
+a file, immediately before decoding, or before reading the clipboard. Cancelling
+the chooser preserves existing results and in-flight recognition. Shell checks that identity before
 displaying acquisition errors and submits pixels using `recognize_input` with
 the original identity. It must not call `recognize` after delayed acquisition,
 which would give obsolete pixels a new request number.
@@ -21,7 +22,11 @@ Editor recognition reserves identity when export starts, before asynchronous
 sanitized rendering. Its completion checks identity for both pixels and errors;
 the hook receives the original request and calls `recognize_input` with it.
 Copy/Save exports do not advance recognition identity.
-Result close and mode rerun also invalidate pending acquisition. Clipboard,
+Result close and mode rerun invalidate only acquisition targeting that result.
+Pinning detaches its pending acquisition target without advancing the input
+identity, even when export started before pinning. Delivery reuses another
+unpinned result or opens a new window. Unpinning does not reclaim detached
+acquisition ownership. Clipboard,
 decode and asynchronous window-open completions reject obsolete identities;
 the startup queue retains only the newest current replacement.
 Recognition failures are displayed in the result window. Mode changes cancel

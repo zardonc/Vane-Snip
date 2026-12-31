@@ -252,3 +252,27 @@ the races and their fixes; manual clicking with a large clipboard image and a
 real in-flight Windows OCR task was not performed. Earlier whole-PR/manual
 acceptance boundaries remain unchanged. This follow-up does not merge the PR
 or close its linked issues.
+
+## Pinning during export and cancelling file selection after 33af442
+
+Two additional acquisition regressions were confirmed with three permanent
+GPUI tests before changing production behavior. Both real editor raster-export
+tests gate delivery until after clicking Pin on the old result, then close it
+or switch QR to Text. The original implementation lost the exported image in
+both cases. The actual Shell Open-button test supplies a cancelled chooser and
+checks retained text, pending OCR and request identity; the old implementation
+cleared the text before a file was selected.
+
+Pinning now detaches the result's acquisition ownership without advancing the
+global input identity. Closing or changing that pinned result cannot discard
+the pending export, whose image is routed to another unpinned or new result.
+File opening reserves input identity only after a path is selected, immediately
+before decoding. Chooser cancellation and chooser errors preserve recognition.
+
+The same three regressions passed after repair. Existing pin-before-export,
+target-close/rerun and stale OCR delivery regressions remain in the full suite.
+Logs and exact-revision validation evidence are retained in ignored
+`target/implementation-evidence/pr13-pin-input-repair`. These tests drive GPUI
+handlers with controlled worker delivery and chooser responses; they do not
+claim manual large-image or live-dialog race reproduction. The overlay render
+extraction suggestion remains nonblocking maintenance work.

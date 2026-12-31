@@ -309,11 +309,19 @@ impl Shell {
         self.active.as_ref()?.borrow().windows.first().copied()
     }
     fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self.begin_input(cx);
+        #[cfg(test)]
+        let path = if cx.has_global::<tests::FileChoice>() {
+            cx.global_mut::<tests::FileChoice>().0.take().unwrap()
+        } else {
+            native::hwnd(window)
+                .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()))
+        };
+        #[cfg(not(test))]
         let path = native::hwnd(window)
             .and_then(|owner| crate::recognition_input::choose(owner as usize, self.locale()));
         match path {
             Ok(Some(path)) => {
+                let request = self.begin_input(cx);
                 let image = self
                     .background
                     .dispatch(async move { crate::recognition_input::read(&path) });
@@ -502,8 +510,12 @@ impl Render for Shell {
     }
 }
 #[cfg(test)]
+pub(crate) use tests::FileChoice;
+#[cfg(test)]
 mod tests {
     use super::*;
+    pub(crate) struct FileChoice(pub(crate) Option<anyhow::Result<Option<std::path::PathBuf>>>);
+    impl gpui::Global for FileChoice {}
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, point};
     use vane_core::theme::ColorContrast;
     #[gpui::test]

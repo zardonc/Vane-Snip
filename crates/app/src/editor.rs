@@ -1,10 +1,15 @@
 //! Independent GPUI image editor. No capture or annotated image is persisted automatically.
-use crate::{editor_document::EditorDocument, native, output, shell::pill};
+use crate::{
+    editor_document::EditorDocument,
+    native, output,
+    shell::{icon_pill, pill},
+};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DispatchPhase, ElementInputHandler, FocusHandle, Global,
     KeyBinding, MouseButton, RenderImage, Task, WeakEntity, Window, canvas, div, img, point,
     prelude::*, px, rgb,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable,
     button::{ButtonVariants, DropdownButton},
@@ -1478,18 +1483,26 @@ impl Render for Editor {
                         .on_click(cx.listener(|v, _, w, cx| v.pin(w, cx))),
                     )
                     .child(
-                        pill("editor-copy", self.text("copy"), false, palette, cx)
-                            .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|v, _, w, cx| v.export(ExportAction::Copy, w, cx)),
-                            ),
+                        icon_pill(
+                            "editor-copy",
+                            IconName::Copy,
+                            self.text("copy"),
+                            palette,
+                            cx,
+                        )
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|v, _, w, cx| v.export(ExportAction::Copy, w, cx))),
                     )
                     .child(
-                        pill("editor-save", self.text("save"), false, palette, cx)
-                            .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|v, _, w, cx| v.export(ExportAction::Save, w, cx)),
-                            ),
+                        icon_pill(
+                            "editor-save",
+                            IconName::Save,
+                            self.text("save"),
+                            palette,
+                            cx,
+                        )
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|v, _, w, cx| v.export(ExportAction::Save, w, cx))),
                     )
                     .child(recognition),
             );
@@ -1890,6 +1903,13 @@ mod tests {
                     drop(result_cx);
                     cx.update(|_, cx| result.update(cx, |_, window, _| window.remove_window()))
                         .unwrap();
+                } else if matches!(supersession, ExportSupersession::PinnedRerun) {
+                    result_cx.dispatch_action(crate::recognition::ExtractText);
+                    result_cx.update(|window, cx| {
+                        use gpui_kit::test::TestWindowExt;
+                        window.render_frame(cx);
+                        assert!(window.try_find("merge-lines").is_some());
+                    });
                 } else {
                     result_cx.dispatch_action(crate::recognition::DecodeQr);
                 }

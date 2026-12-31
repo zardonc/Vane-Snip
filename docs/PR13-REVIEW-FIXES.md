@@ -1,5 +1,51 @@
 # PR #13 review repairs (#3, #4, #5)
 
+## Complete review follow-up to `9bdb083`
+
+The complete review identified three additional capture defects and two
+Standards items. Native overlay close bypassed capture completion, silent
+fullscreen Save displayed the action capsule while its worker was pending,
+and successful window acquisition changed export pixels without updating the
+preview. Copy/Save still displayed text, and the recognition integration guide
+still documented the removed boolean callback.
+
+Native close and explicit cancellation now share capture completion, mouse
+release and peer-window cleanup. Completion releases the snapshot and emits
+`CaptureEnded` exactly once. Silent fullscreen Copy/Save suppress the menu
+throughout feedback and output; ordinary region actions remain available.
+An acquired window image is drawn at its physical bounds above the frozen
+desktop, clipped by each monitor overlay. A weak buffer identity caches the
+converted preview without retaining the source pixels; replacing the frame
+invalidates it, and starting a new region restores the frozen desktop.
+
+Copy/Save use icons with localized tooltips and accessibility names. The Save
+icon is selected from the existing asset catalog and bundled alongside the
+default component assets. The integration guide now forwards `RecognitionMode`
+and the original request directly.
+
+Three permanent GPUI regressions were added before the repair and failed on
+the original code: native close retained the active session, pending silent
+Save showed its menu, and the displayed selection had no acquired-window
+preview. The final tests also cover peer-window close, exactly-once completion,
+Copy/Menu preference boundaries, new-region fallback, distinct preview/export
+color channels, cache reuse and replacement. The pinned-mode recognition
+regression now performs an actual QR-to-Text transition before delivering the
+other window's export.
+
+The native capture smoke sends a real Windows `WM_CLOSE`, verifies all capture
+overlays close and Settings becomes visible, then requests another capture.
+Final verification uses the committed repair source: formatting, locked
+workspace/all-target checks, Clippy with warnings denied, SPDX guard, complete
+serial tests and doctests, followed by editor/capture/OCR/result-window native
+smokes. Exact commands and results are recorded in the PR description and the
+ignored `target/implementation-evidence/pr13-followup-repair` directory.
+
+Mixed-DPI/multi-monitor and live IME behavior, real third-party occlusion and
+fallback, external clipboard/save/browser consumers, missing OCR language
+installations, actual OS hotkey conflicts and dynamic OS theme changes retain
+their manual acceptance boundaries. Native `WM_CLOSE` validates the lifecycle;
+a manual Alt+F4 key sequence is a separate input-path check.
+
 ## Editor acquisition follow-up to the review at `8950a8c`
 
 The later review closed shortcut compatibility but identified an earlier

@@ -1,9 +1,16 @@
-use crate::{desktop::DesktopEvent, native, output, shell::pill, window_capture};
+use crate::{
+    desktop::DesktopEvent,
+    native, output,
+    shell::{icon_pill, pill},
+    window_capture,
+};
 use gpui::{
     Anchor, AnyWindowHandle, Context, DispatchPhase, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, RenderImage, Task, Window, canvas, div, img, prelude::*, px, rgb,
     rgba,
 };
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::DropdownButton;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -231,10 +238,32 @@ pub fn launch_with_options(
     })
 }
 pub fn close_all<C: gpui::AppContext>(state: &SharedCapture, cx: &mut C) {
+    native::release_mouse();
     let handles = state.borrow_mut().complete();
     for handle in handles {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+}
+
+fn complete_window_capture<C: gpui::AppContext>(
+    state: &SharedCapture,
+    window: &mut Window,
+    cx: &mut C,
+) {
+    native::release_mouse();
+    let current = window.window_handle();
+    let handles = state.borrow_mut().complete();
+    for handle in handles {
+        if handle != current {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+}
+
+struct WindowPreview {
+    bounds: PhysicalRect,
+    pixels: std::sync::Weak<[u8]>,
+    image: Arc<RenderImage>,
 }
 
 pub struct Overlay {
@@ -242,6 +271,7 @@ pub struct Overlay {
     background: Rc<Background>,
     monitor: PhysicalRect,
     image: Arc<RenderImage>,
+    window_preview: Option<WindowPreview>,
     locale: Locale,
     catalog: Catalog,
     focus: FocusHandle,
@@ -258,11 +288,17 @@ impl Overlay {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let closing_state = state.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            complete_window_capture(&closing_state, window, cx);
+            true
+        });
         Self {
             state,
             background,
             monitor,
             image,
+            window_preview: None,
             locale,
             catalog: Catalog::bundled(),
             focus,
@@ -478,15 +514,8 @@ impl Overlay {
         }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        native::release_mouse();
-        let current = window.window_handle();
-        let handles = self.state.borrow_mut().complete();
+        complete_window_capture(&self.state, window, cx);
         window.remove_window();
-        for handle in handles {
-            if handle != current {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
-        }
     }
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = self
@@ -564,6 +593,39 @@ impl Overlay {
         })
         .detach();
     }
+    fn acquired_window_preview(&mut self) -> Option<(PhysicalRect, Arc<RenderImage>)> {
+        let frame = self.state.borrow().session.window_frame().cloned();
+        let Some(frame) = frame.filter(|frame| frame.bounds.intersect(self.monitor).is_some())
+        else {
+            self.window_preview = None;
+            return None;
+        };
+        let cached = self.window_preview.as_ref().is_some_and(|preview| {
+            preview.bounds == frame.bounds
+                && preview
+                    .pixels
+                    .upgrade()
+                    .is_some_and(|pixels| Arc::ptr_eq(&pixels, &frame.rgba))
+        });
+        if !cached {
+            match crate::preview::render_image(frame.bounds.width, frame.bounds.height, &frame.rgba)
+            {
+                Ok(image) => {
+                    self.window_preview = Some(WindowPreview {
+                        bounds: frame.bounds,
+                        pixels: Arc::downgrade(&frame.rgba),
+                        image,
+                    })
+                }
+                Err(error) => {
+                    self.window_preview = None;
+                    self.state.borrow_mut().message = Some(error.to_string());
+                    return None;
+                }
+            }
+        }
+        Some((frame.bounds, self.window_preview.as_ref()?.image.clone()))
+    }
     fn rectangle(&self, rect: PhysicalRect, scale: f32) -> gpui::Div {
         div()
             .absolute()
@@ -595,6 +657,7 @@ impl Overlay {
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor();
+        let window_preview = self.acquired_window_preview();
         let palette = Palette::for_appearance(Appearance::Light);
         let (selection, selected, owner, cursor, message, busy) = {
             let state = self.state.borrow();
@@ -663,6 +726,14 @@ impl Render for Overlay {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Fill),
             )
+            .when_some(window_preview, |root, (bounds, image)| {
+                root.child(
+                    self.rectangle(bounds, scale)
+                        .id("captured-window-preview")
+                        .test_support()
+                        .child(img(image).size_full().object_fit(gpui::ObjectFit::Fill)),
+                )
+            })
             .child(
                 canvas(
                     |_, _, _| (),
@@ -792,7 +863,13 @@ impl Render for Overlay {
             } else {
                 root = root.child(div().absolute().size_full().bg(rgba(0x00000055)));
             }
-            if selected && owner == self.monitor && !self.state.borrow().feedback {
+            let show_menu = {
+                let state = self.state.borrow();
+                !state.feedback
+                    && (state.options.mode != CaptureMode::Fullscreen
+                        || state.options.preferences.fullscreen_output == FullscreenOutput::Menu)
+            };
+            if selected && owner == self.monitor && show_menu {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
                 let qr_label = self.text("decode_qr");
@@ -839,14 +916,14 @@ impl Render for Overlay {
                             ),
                     )
                     .child(
-                        pill("copy", self.text("copy"), false, palette, cx)
+                        icon_pill("copy", IconName::Copy, self.text("copy"), palette, cx)
                             .disabled(busy)
                             .on_click(
                                 cx.listener(|v, _, w, cx| v.perform(CaptureAction::Copy, w, cx)),
                             ),
                     )
                     .child(
-                        pill("save", self.text("save"), false, palette, cx)
+                        icon_pill("save", IconName::Save, self.text("save"), palette, cx)
                             .disabled(busy)
                             .on_click(
                                 cx.listener(|v, _, w, cx| v.perform(CaptureAction::Save, w, cx)),
@@ -951,6 +1028,9 @@ fn magnifier_panel() -> gpui::Div {
         .font_family("Consolas")
         .text_xs()
 }
+
+#[cfg(test)]
+mod regressions;
 
 #[cfg(test)]
 mod tests {

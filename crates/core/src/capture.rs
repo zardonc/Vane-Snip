@@ -204,6 +204,10 @@ impl CaptureSession {
     pub fn frames(&self) -> &[Frame] {
         &self.frames
     }
+    /// The acquired window buffer used by the current selection and its preview.
+    pub fn window_frame(&self) -> Option<&Frame> {
+        self.window_frame.as_ref()
+    }
     pub fn bounds(&self) -> PhysicalRect {
         self.bounds
     }

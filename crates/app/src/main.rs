@@ -2,6 +2,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
 mod appearance;
+mod assets;
 mod desktop;
 mod editor;
 mod editor_document;
@@ -40,7 +41,7 @@ fn main() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("Native result smoke requires a fixture path"))?;
         let raster = recognition_input::read(std::path::Path::new(path))?;
         gpui_kit::application()
-            .with_assets(gpui_kit::assets::Assets)
+            .with_assets(assets::AppAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
                 let result = recognition::native_smoke(raster, cx);
@@ -77,7 +78,7 @@ fn main() -> anyhow::Result<()> {
         .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into()));
     let background = Rc::new(vane_core::runtime::Background::new()?);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_global(editor::RecognitionHook(recognition::recognize_input));
@@ -148,6 +149,43 @@ fn main() -> anyhow::Result<()> {
                         std::process::exit(1)
                     }
                     eprintln!("{count} physical-monitor capture overlays opened");
+                    let overlay = view.read_with(cx, |view, _| view.capture_window()).unwrap();
+                    let closed = overlay.update(cx, |_, window, _| {
+                        let hwnd = native::hwnd(window)?;
+                        anyhow::ensure!(unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                hwnd,
+                                windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                                0,
+                                0,
+                            )
+                        } != 0, "Cannot post native overlay close");
+                        Ok::<_, anyhow::Error>(())
+                    }).and_then(|result| result);
+                    if let Err(error) = closed {
+                        eprintln!("Native capture close failed: {error:#}");
+                        std::process::exit(1)
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let removed = cx.update(|cx| !cx.windows().contains(&overlay));
+                    if !removed || view.read_with(cx, |view, _| view.capture_window_count()) != 0 {
+                        eprintln!("Native close retained capture overlays or active state");
+                        std::process::exit(1)
+                    }
+                    let restored = handle.update(cx, |_, window, _| native::is_visible(window)).unwrap_or(false);
+                    if !restored {
+                        eprintln!("Native capture close did not restore Settings");
+                        std::process::exit(1)
+                    }
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.request_capture(window, cx))
+                    });
+                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                    if view.read_with(cx, |view, _| view.capture_window_count()) == 0 {
+                        eprintln!("Capture after native close failed to reopen");
+                        std::process::exit(1)
+                    }
+                    eprintln!("Native WM_CLOSE released capture, restored Settings, and allowed another capture");
                     view.update(cx, |view, cx| view.cancel_capture(cx));
                     cx.update(|cx| cx.quit());
                 })

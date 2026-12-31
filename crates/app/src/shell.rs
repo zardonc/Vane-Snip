@@ -6,6 +6,7 @@ use crate::{
 #[cfg(test)]
 use gpui::Anchor;
 use gpui::{Context, Subscription, Task, Window, div, prelude::*, px, rgb};
+use gpui_kit::assets::IconName;
 #[cfg(test)]
 use gpui_kit::component::button::DropdownButton;
 use gpui_kit::component::{
@@ -304,6 +305,9 @@ impl Shell {
             .as_ref()
             .map_or(0, |state| state.borrow().windows.len())
     }
+    pub(crate) fn capture_window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.active.as_ref()?.borrow().windows.first().copied()
+    }
     fn open_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.begin_input(cx);
         let path = native::hwnd(window)
@@ -420,7 +424,30 @@ pub fn pill(
     palette: Palette,
     cx: &gpui::App,
 ) -> Button {
-    let button = Button::new(id).label(label).rounded(px(999.));
+    style_pill(Button::new(id).label(label), primary, palette, cx)
+}
+
+pub(crate) fn icon_pill(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<gpui::SharedString>,
+    palette: Palette,
+    cx: &gpui::App,
+) -> Button {
+    let label = label.into();
+    style_pill(
+        Button::new(id)
+            .icon(icon)
+            .accessibility_label(label.clone())
+            .tooltip(label),
+        false,
+        palette,
+        cx,
+    )
+}
+
+fn style_pill(button: Button, primary: bool, palette: Palette, cx: &gpui::App) -> Button {
+    let button = button.rounded(px(999.));
     if primary {
         // The primary variant also gives a split button's menu trigger the same opaque fill.
         button.primary()

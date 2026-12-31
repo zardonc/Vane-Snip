@@ -32,8 +32,8 @@ Keep `anyhow::Error` intact until displaying recognition failures. Identify
 to select the localized language-pack help before formatting other errors.
 
 For the editor's `RecognitionHook` adapter, accept the request as the first
-argument, map `false` to `Text` and `true` to `Qr`, then invoke `recognize_input`
-with that original request. Register the callback once
+argument and accept `RecognitionMode` directly, then invoke `recognize_input`
+with that original request and mode. Register the callback once
 after `gpui_kit::init`. The editor worker owns the callback's global type.
 
 The integrated Shell calls issue #3's

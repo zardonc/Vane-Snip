@@ -45,9 +45,12 @@ or composition; an explicit different range starts a new logical selection.
 - `editor::launch(Raster, Rc<Background>, Locale, &mut App)` returns a GPUI task.
   It coalesces simultaneous launches, reuses the unpinned editor and creates a new
   editor when all existing editors are pinned. The caller must detach or await it.
-- `editor::RecognitionHook` registers a callback receiving the sanitized raster,
-  QR-mode flag, background service and locale. The application maps this to
-  `recognition::recognize` with `RecognitionMode::Text` or `RecognitionMode::Qr`.
+- `editor::RecognitionHook` registers a callback receiving the original request
+  identity, sanitized raster, QR-mode flag, background service and locale. The
+  editor reserves that identity before asynchronous export; the application passes
+  it to `recognition::recognize_input` with `RecognitionMode::Text` or
+  `RecognitionMode::Qr`. Calling `recognition::recognize` after export would assign
+  a fresh identity to an obsolete result.
   Recognition is owned by issue #5. The editor's dropdown chooses mode and may
   ignore visible annotations; redaction remains baked into the raster in either case.
 - `vane_core::editor::{EditorScene, RasterExport, EditorLifecycle, TextBuffer}`

@@ -138,6 +138,8 @@ fn main() -> anyhow::Result<()> {
                     };
                     eprintln!("Native GPUI + Kit window and tray opened");
                     let _ = handle.update(cx, |_, window, cx| {
+                        // A hidden smoke-process startup must not make restoration opt out.
+                        native::show(window);
                         view.update(cx, |view, cx| view.request_capture(window, cx))
                     });
                     cx.background_executor()

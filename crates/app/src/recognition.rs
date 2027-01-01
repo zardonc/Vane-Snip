@@ -21,7 +21,78 @@ use vane_core::{
     runtime::Background,
 };
 
-gpui::actions!(result_menu, [ExtractText, DecodeQr]);
+gpui::actions!(result_menu, [ExtractText, DecodeQr, AutoRecognize]);
+
+pub struct RecognitionDataDirectory(pub std::path::PathBuf);
+impl Global for RecognitionDataDirectory {}
+
+pub(crate) fn configured_settings(cx: &App) -> vane_core::recognition::RecognitionSettings {
+    cx.try_global::<RecognitionDataDirectory>()
+        .and_then(|path| vane_core::config::SettingsDatabase::open(&path.0).ok())
+        .and_then(|db| db.load_application().ok())
+        .map(|settings| settings.recognition)
+        .unwrap_or_default()
+}
+
+pub(crate) fn preset_choices(cx: &App, locale: Locale) -> Vec<(String, RecognitionMode)> {
+    use vane_core::recognition::RecognizedType as Kind;
+    let chinese = locale == Locale::Chinese;
+    let mut choices = [
+        (Kind::Text, "普通文字", "Text"),
+        (Kind::Table, "表格", "Table"),
+        (Kind::Formula, "公式", "Formula"),
+        (Kind::Code, "代码", "Code"),
+        (Kind::List, "列表 / 日程", "List / schedule"),
+        (Kind::Qr, "二维码", "QR code"),
+        (Kind::Question, "图片问答", "Image question"),
+    ]
+    .into_iter()
+    .map(|(kind, zh, en)| {
+        (
+            if chinese { zh } else { en }.to_owned(),
+            if kind == Kind::Qr {
+                RecognitionMode::Qr
+            } else {
+                RecognitionMode::Preset(kind)
+            },
+        )
+    })
+    .collect::<Vec<_>>();
+    choices.extend(
+        configured_settings(cx)
+            .custom
+            .into_iter()
+            .map(|p| (p.name, RecognitionMode::Custom(p.id))),
+    );
+    choices
+}
+
+fn remember_mode(mode: RecognitionMode, cx: &App) {
+    let result = (|| -> anyhow::Result<()> {
+        let Some(path) = cx.try_global::<RecognitionDataDirectory>() else {
+            return Ok(());
+        };
+        let db = vane_core::config::SettingsDatabase::open(&path.0)?;
+        let mut settings = db.load_application()?;
+        settings.recognition.remember(mode);
+        settings.recognition.validate()?;
+        db.save_application(&settings)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("Unable to save recognition choice: {error}");
+    }
+}
+
+enum AutoEvent {
+    Delta(String),
+    Finished(
+        anyhow::Result<(
+            RecognitionOutput,
+            Option<vane_core::recognition::RecognizedType>,
+        )>,
+    ),
+}
 
 type Input = (Raster, RecognitionMode, Rc<Background>, Locale);
 #[derive(Default)]
@@ -154,6 +225,7 @@ pub(crate) fn recognize_input(
     if !is_current_input(request, cx) {
         return Task::ready(Ok(()));
     }
+    remember_mode(mode, cx);
     if !cx.has_global::<RecognitionWindows>() {
         cx.set_global(RecognitionWindows::default());
     }
@@ -250,6 +322,7 @@ pub struct ResultWindow {
     pending: bool,
     merge_lines: bool,
     copied: bool,
+    detected_type: Option<vane_core::recognition::RecognizedType>,
 }
 pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
     let background = match Background::new() {
@@ -330,6 +403,7 @@ impl ResultWindow {
             pending: false,
             merge_lines: false,
             copied: false,
+            detected_type: None,
         };
         match view.manager.start(raster, mode) {
             Ok(request) => view.submit(request, cx),
@@ -363,6 +437,7 @@ impl ResultWindow {
     }
     fn rerun(&mut self, mode: RecognitionMode, cx: &mut Context<Self>) {
         invalidate_window_input(&cx.entity(), cx);
+        remember_mode(mode, cx);
         self.mode = mode;
         match self.manager.rerun(mode) {
             Ok(request) => self.submit(request, cx),
@@ -377,6 +452,14 @@ impl ResultWindow {
         self.output = None;
         self.error = None;
         self.copied = false;
+        self.detected_type = None;
+        if matches!(
+            request.mode(),
+            RecognitionMode::Auto | RecognitionMode::Preset(_) | RecognitionMode::Custom(_)
+        ) {
+            self.submit_auto(request, cx);
+            return;
+        }
         let id = request.id();
         let input_request = self.input_request;
         let receiver = self.background.dispatch(request.run(Arc::new(WindowsOcr)));
@@ -398,6 +481,227 @@ impl ResultWindow {
         })
         .detach();
         cx.notify();
+    }
+    fn submit_auto(&mut self, request: RecognitionRequest, cx: &mut Context<Self>) {
+        use vane_core::{
+            config::SettingsDatabase,
+            credentials::WindowsCredentials,
+            llm::{
+                LlmError,
+                service::{ModelService, TaskSlot},
+            },
+        };
+        let mode = request.mode();
+        let resolved = (|| -> anyhow::Result<_> {
+            let Some(path) = cx.try_global::<RecognitionDataDirectory>() else {
+                return Ok((Ok(None), Default::default(), None));
+            };
+            let database = SettingsDatabase::open(&path.0)?;
+            let settings = database.load_application()?.recognition;
+            let prompt = match mode {
+                RecognitionMode::Preset(kind) => Some(settings.prompt(kind).to_owned()),
+                RecognitionMode::Custom(id) => Some(
+                    settings
+                        .custom
+                        .iter()
+                        .find(|p| p.id == id)
+                        .ok_or_else(|| anyhow::anyhow!("Preset no longer exists"))?
+                        .prompt
+                        .clone(),
+                ),
+                _ => None,
+            };
+            let model = WindowsCredentials::new(&path.0)
+                .map_err(|_| LlmError::CredentialUnreadable)
+                .and_then(|credentials| {
+                    let slot = if matches!(
+                        mode,
+                        RecognitionMode::Preset(vane_core::recognition::RecognizedType::Question)
+                            | RecognitionMode::Custom(_)
+                    ) {
+                        TaskSlot::Question
+                    } else {
+                        TaskSlot::Recognition
+                    };
+                    match ModelService::new(&database, &credentials).resolve(slot) {
+                        Ok(model) => Ok(Some(model)),
+                        Err(LlmError::Unconfigured) => Ok(None),
+                        Err(error) => Err(error),
+                    }
+                });
+            Ok((model, settings.image, prompt))
+        })();
+        let (model, image_options, prompt) = match resolved {
+            Ok(value) => value,
+            Err(error) => {
+                self.pending = false;
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let id = request.id();
+        let input_request = self.input_request;
+        let (send, receive) = async_channel::unbounded();
+        let _completion = self.background.dispatch(async move {
+            let started = std::time::Instant::now();
+            let result = async {
+                let raster = request.with_image(|image| {
+                    Ok(Raster {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba.clone(),
+                    })
+                })?;
+                let cancel = request.cancellation().clone();
+                let auto_model = model
+                    .as_ref()
+                    .map(|model| {
+                        model
+                            .as_ref()
+                            .map(|model| vane_core::recognition::AutoModel {
+                                provider: model.provider.as_ref(),
+                                model: &model.model,
+                                temperature: model.temperature,
+                                image: image_options,
+                            })
+                    })
+                    .map_err(Clone::clone);
+                let output = if mode == RecognitionMode::Auto {
+                    vane_core::recognition::run_auto(
+                        &raster,
+                        Arc::new(WindowsOcr),
+                        auto_model,
+                        cancel.clone(),
+                        &mut |chunk| {
+                            let _ = send.try_send(AutoEvent::Delta(chunk.into()));
+                        },
+                    )
+                    .await?
+                } else {
+                    let model = auto_model?.ok_or(LlmError::Unconfigured)?;
+                    let text = vane_core::recognition::run_preset(
+                        &raster,
+                        model,
+                        prompt.as_deref().unwrap_or_default(),
+                        cancel,
+                        &mut |chunk| {
+                            let _ = send.try_send(AutoEvent::Delta(chunk.into()));
+                        },
+                    )
+                    .await?;
+                    let kind = match mode {
+                        RecognitionMode::Preset(kind) => Some(kind),
+                        _ => None,
+                    };
+                    vane_core::recognition::AutoResult::Model { kind, text }
+                };
+                let (text, qr, engine, mode, kind) = match output {
+                    vane_core::recognition::AutoResult::Qr(qr) => (
+                        qr.iter()
+                            .map(|q| q.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                        qr,
+                        "rqrr · dual grayscale".to_owned(),
+                        RecognitionMode::Qr,
+                        None,
+                    ),
+                    vane_core::recognition::AutoResult::Offline(result) => (
+                        result.text,
+                        Vec::new(),
+                        format!("Offline OCR fallback · {}", result.language),
+                        RecognitionMode::Text,
+                        None,
+                    ),
+                    vane_core::recognition::AutoResult::Model { kind, text } => (
+                        text,
+                        Vec::new(),
+                        format!(
+                            "AI · {}",
+                            model
+                                .as_ref()
+                                .ok()
+                                .and_then(|m| m.as_ref())
+                                .map(|m| m.model.as_str())
+                                .unwrap_or_default()
+                        ),
+                        RecognitionMode::Auto,
+                        kind,
+                    ),
+                };
+                Ok((
+                    RecognitionOutput {
+                        text,
+                        qr,
+                        engine,
+                        mode,
+                        elapsed: started.elapsed(),
+                    },
+                    kind,
+                ))
+            }
+            .await;
+            let _ = send.send(AutoEvent::Finished(result)).await;
+        });
+        #[cfg(test)]
+        while let Ok(event) = receive.recv_blocking() {
+            if self.accept_auto(input_request, id, event, cx) {
+                break;
+            }
+        }
+        #[cfg(not(test))]
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = receive.recv().await {
+                let finished = this
+                    .update(cx, |view, cx| {
+                        view.accept_auto(input_request, id, event, cx)
+                    })
+                    .unwrap_or(true);
+                if finished {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+    fn accept_auto(
+        &mut self,
+        input_request: u64,
+        id: u64,
+        event: AutoEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.input_request != input_request || !self.manager.is_current(id) {
+            return true;
+        }
+        match event {
+            AutoEvent::Delta(delta) => {
+                let output = self.output.get_or_insert_with(|| RecognitionOutput {
+                    text: String::new(),
+                    qr: Vec::new(),
+                    engine: "AI".into(),
+                    mode: RecognitionMode::Auto,
+                    elapsed: Default::default(),
+                });
+                output.text.push_str(&delta);
+                cx.notify();
+                false
+            }
+            AutoEvent::Finished(result) => {
+                self.pending = false;
+                match result {
+                    Ok((output, kind)) => {
+                        self.output = Some(output);
+                        self.detected_type = kind;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+                cx.notify();
+                true
+            }
+        }
     }
     fn accept(
         &mut self,
@@ -440,10 +744,18 @@ impl Render for ResultWindow {
         let p = crate::appearance::palette(window, cx);
         let text_label = self.text("extract_text");
         let qr_label = self.text("decode_qr");
-        let header_label = if self.mode == RecognitionMode::Text {
-            text_label.clone()
-        } else {
-            qr_label.clone()
+        let auto_label = self.text("recognition_auto");
+        let header_label = match self.mode {
+            RecognitionMode::Text => text_label.clone(),
+            RecognitionMode::Qr => qr_label.clone(),
+            RecognitionMode::Auto => auto_label.clone(),
+            RecognitionMode::Preset(_) | RecognitionMode::Custom(_) => {
+                preset_choices(cx, self.locale)
+                    .into_iter()
+                    .find(|(_, mode)| *mode == self.mode)
+                    .map(|(label, _)| label)
+                    .unwrap_or_else(|| auto_label.clone())
+            }
         };
         let engine = self
             .output
@@ -461,11 +773,27 @@ impl Render for ResultWindow {
                 }
                 cx.notify();
             }));
+        let choices = preset_choices(cx, self.locale);
+        let choice_view = cx.weak_entity();
         let mode = DropdownButton::new("result-mode")
             .button(pill("mode", header_label, false, p, cx))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                menu.menu(text_label.clone(), Box::new(ExtractText))
-                    .menu(qr_label.clone(), Box::new(DecodeQr))
+                let mut menu = menu
+                    .menu(auto_label.clone(), Box::new(AutoRecognize))
+                    .menu(text_label.clone(), Box::new(ExtractText))
+                    .menu(qr_label.clone(), Box::new(DecodeQr));
+                for (label, mode) in &choices {
+                    let view = choice_view.clone();
+                    let mode = *mode;
+                    menu = menu.item(
+                        gpui_kit::component::menu::PopupMenuItem::new(label.clone()).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| view.rerun(mode, cx));
+                            },
+                        ),
+                    );
+                }
+                menu
             });
         let mut reading = div()
             .id("recognition-reading")
@@ -504,7 +832,13 @@ impl Render for ResultWindow {
                     "no_text"
                 }));
             }
-            if output.mode == RecognitionMode::Text {
+            if output.mode == RecognitionMode::Auto {
+                reading = reading.child(
+                    TextView::markdown("recognized-ai", output.text.clone())
+                        .selectable(true)
+                        .on_link_click(|_, _, _, _| {}),
+                );
+            } else if output.mode == RecognitionMode::Text {
                 let mut escaped = String::new();
                 for ch in self.display_text().chars() {
                     if ch == '\n' {
@@ -554,9 +888,36 @@ impl Render for ResultWindow {
                     row = row.child(actions);
                     reading = reading.child(row);
                 }
+                if !output.qr.is_empty() {
+                    reading = reading.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                pill("continue-ai", self.text("continue_ai"), false, p, cx)
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.rerun(
+                                            RecognitionMode::Preset(
+                                                vane_core::recognition::RecognizedType::Text,
+                                            ),
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                pill("continue-ocr", self.text("continue_ocr"), false, p, cx)
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.rerun(RecognitionMode::Text, cx)
+                                    })),
+                            ),
+                    );
+                }
             }
         }
         let copy_text = self.display_text();
+        let table_tsv = (self.detected_type == Some(vane_core::recognition::RecognizedType::Table))
+            .then(|| vane_core::recognition::markdown_table_to_tsv(&copy_text))
+            .flatten();
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -566,6 +927,9 @@ impl Render for ResultWindow {
             .text_color(rgb(p.ink))
             .on_action(cx.listener(|v, _: &ExtractText, _, cx| v.rerun(RecognitionMode::Text, cx)))
             .on_action(cx.listener(|v, _: &DecodeQr, _, cx| v.rerun(RecognitionMode::Qr, cx)))
+            .on_action(
+                cx.listener(|v, _: &AutoRecognize, _, cx| v.rerun(RecognitionMode::Auto, cx)),
+            )
             .child(
                 div()
                     .h(px(56.))
@@ -583,7 +947,17 @@ impl Render for ResultWindow {
                             .bg(rgb(p.sage))
                             .text_color(rgb(p.sage_ink))
                             .text_sm()
-                            .child(self.text("offline")),
+                            .child(if let Some(kind) = self.detected_type {
+                                format!("{kind:?}")
+                            } else if self
+                                .output
+                                .as_ref()
+                                .is_some_and(|o| o.mode == RecognitionMode::Auto)
+                            {
+                                self.text("recognition_ai")
+                            } else {
+                                self.text("offline")
+                            }),
                     )
                     .when_some(engine, |v, label| {
                         v.child(div().text_xs().text_color(rgb(p.muted)).child(label))
@@ -638,6 +1012,13 @@ impl Render for ResultWindow {
                                                 });
                                             }
                                         }),
+                                )
+                            })
+                            .when_some(table_tsv, |v, table| {
+                                v.child(
+                                    Clipboard::new("copy-table-tsv")
+                                        .label(self.text("copy_table_tsv"))
+                                        .value(table),
                                 )
                             }),
                     ),

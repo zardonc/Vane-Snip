@@ -8120,6 +8120,7 @@ dependencies = [
  "cap-std",
  "cosmic-text",
  "image",
+ "markdown",
  "qrcode",
  "reqwest 0.13.6",
  "rqrr",

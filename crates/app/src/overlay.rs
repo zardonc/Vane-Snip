@@ -26,7 +26,7 @@ use vane_core::{
     theme::{Appearance, Palette},
 };
 
-gpui::actions!(capture_menu, [ExtractText, DecodeQr]);
+gpui::actions!(capture_menu, [ExtractText, DecodeQr, AutoRecognize]);
 #[derive(Clone, Default)]
 pub struct CaptureOptions {
     pub mode: CaptureMode,
@@ -441,7 +441,8 @@ impl Overlay {
         match outcome {
             Ok(Outcome::Cancelled) => self.close(window, cx),
             Ok(Outcome::RecognitionPlaceholder) => {
-                self.recognize(vane_core::recognition::RecognitionMode::Text, window, cx);
+                let mode = crate::recognition::configured_settings(cx).default_mode();
+                self.recognize(mode, window, cx);
             }
             Ok(Outcome::AnnotationPlaceholder) => {
                 let raster = self.state.borrow().session.crop();
@@ -676,9 +677,12 @@ impl Render for Overlay {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|v, _: &ExtractText, w, cx| v.perform(CaptureAction::Recognize, w, cx)),
-            )
+            .on_action(cx.listener(|v, _: &ExtractText, w, cx| {
+                v.recognize(vane_core::recognition::RecognitionMode::Text, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &AutoRecognize, w, cx| {
+                v.recognize(vane_core::recognition::RecognitionMode::Auto, w, cx)
+            }))
             .on_action(cx.listener(|v, _: &DecodeQr, w, cx| {
                 v.recognize(vane_core::recognition::RecognitionMode::Qr, w, cx)
             }))
@@ -873,6 +877,9 @@ impl Render for Overlay {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
                 let qr_label = self.text("decode_qr");
+                let auto_label = self.text("recognition_auto");
+                let choices = crate::recognition::preset_choices(cx, self.locale);
+                let choice_view = cx.weak_entity();
                 let menu = div()
                     .absolute()
                     .left(px((menu_rect.x - self.monitor.x) as f32 / scale))
@@ -900,8 +907,25 @@ impl Render for Overlay {
                                 .dropdown_menu_with_anchor(
                                     Anchor::BottomLeft,
                                     move |menu, _, _| {
-                                        menu.menu(recognition.clone(), Box::new(ExtractText))
-                                            .menu(qr_label.clone(), Box::new(DecodeQr))
+                                        let mut menu = menu
+                                            .menu(auto_label.clone(), Box::new(AutoRecognize))
+                                            .menu(recognition.clone(), Box::new(ExtractText))
+                                            .menu(qr_label.clone(), Box::new(DecodeQr));
+                                        for (label, mode) in &choices {
+                                            let view = choice_view.clone();
+                                            let mode = *mode;
+                                            menu = menu.item(
+                                                gpui_kit::component::menu::PopupMenuItem::new(
+                                                    label.clone(),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = view.update(cx, |view, cx| {
+                                                        view.recognize(mode, window, cx)
+                                                    });
+                                                }),
+                                            );
+                                        }
+                                        menu
                                     },
                                 ),
                         ),
@@ -1214,6 +1238,8 @@ mod tests {
         match mode {
             vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
             vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+            vane_core::recognition::RecognitionMode::Auto => cx.dispatch_action(AutoRecognize),
+            _ => panic!("test helper supports built-in local actions only"),
         }
         assert!(state.borrow().session.has_snapshot());
         assert!(ended.try_recv().is_err());
@@ -1221,6 +1247,8 @@ mod tests {
         match mode {
             vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
             vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+            vane_core::recognition::RecognitionMode::Auto => cx.dispatch_action(AutoRecognize),
+            _ => panic!("test helper supports built-in local actions only"),
         }
         cx.run_until_parked();
         assert!(!state.borrow().session.has_snapshot());

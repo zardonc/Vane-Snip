@@ -15,6 +15,7 @@ mod overlay;
 mod preview;
 mod recognition;
 mod recognition_input;
+mod recognition_settings;
 mod settings_center;
 mod shell;
 mod window_capture;
@@ -82,6 +83,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_global(recognition::RecognitionDataDirectory(data.clone()));
             cx.set_global(editor::RecognitionHook(recognition::recognize_input));
             if editor_smoke_test {
                 cx.set_quit_mode(gpui::QuitMode::Explicit);

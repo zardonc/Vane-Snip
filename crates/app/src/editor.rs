@@ -1202,10 +1202,10 @@ impl Editor {
     fn recognition_menu(&self, palette: Palette, cx: &Context<Self>) -> DropdownButton {
         use gpui_kit::component::menu::PopupMenuItem;
         let menu_weak = cx.weak_entity();
-        let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
-        let ignore_label = self.text("editor_ignore_annotations");
+        let recognize_auto = self.text("recognition_auto");
+        let choices = crate::recognition::preset_choices(cx, self.locale);
         DropdownButton::new("editor-recognition-dropdown")
             .button(
                 pill(
@@ -1217,38 +1217,46 @@ impl Editor {
                 )
                 .disabled(self.busy)
                 .on_click(cx.listener(|v, _, w, cx| {
-                    v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                    let mode = crate::recognition::configured_settings(cx).default_mode();
+                    v.export(ExportAction::Recognize(mode), w, cx)
                 })),
             )
             .dropdown_menu(move |menu, _, _| {
                 let text = menu_weak.clone();
+                let auto = menu_weak.clone();
                 let qr = menu_weak.clone();
-                let toggle = menu_weak.clone();
-                menu.item(
-                    PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
-                        let _ = text.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
-                        });
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
-                        let _ = qr.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
-                        });
-                    }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(ignore_label.clone())
-                        .checked(ignore)
-                        .on_click(move |_, _, cx| {
-                            let _ = toggle.update(cx, |v, cx| {
-                                v.ignore_annotations = !v.ignore_annotations;
-                                cx.notify();
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(recognize_auto.clone()).on_click(move |_, w, cx| {
+                            let _ = auto.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Auto), w, cx)
                             });
                         }),
-                )
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
+                            let _ = text.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
+                            let _ = qr.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
+                            });
+                        }),
+                    );
+                for (label, mode) in &choices {
+                    let choice = menu_weak.clone();
+                    let mode = *mode;
+                    menu =
+                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, w, cx| {
+                            let _ = choice
+                                .update(cx, |v, cx| v.export(ExportAction::Recognize(mode), w, cx));
+                        }));
+                }
+                menu
             })
     }
 
@@ -1503,6 +1511,15 @@ impl Render for Editor {
                         )
                         .disabled(self.busy)
                         .on_click(cx.listener(|v, _, w, cx| v.export(ExportAction::Save, w, cx))),
+                    )
+                    .child(
+                        gpui_kit::component::button::Toggle::new("ignore-visible-annotations")
+                            .label(self.text("editor_ignore_annotations"))
+                            .checked(self.ignore_annotations)
+                            .on_click(cx.listener(|v, checked, _, cx| {
+                                v.ignore_annotations = *checked;
+                                cx.notify();
+                            })),
                     )
                     .child(recognition),
             );

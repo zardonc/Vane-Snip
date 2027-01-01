@@ -49,6 +49,7 @@ pub struct Shell {
     pub(crate) language: LocalePreference,
     catalog: Catalog,
     system_language: String,
+    #[cfg_attr(test, allow(dead_code))]
     status: &'static str,
     pub(crate) background: Rc<Background>,
     pub(crate) settings: SettingsService,
@@ -68,6 +69,7 @@ pub struct Shell {
     pub(crate) model_temperature_text: String,
     pub(crate) model_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
     pub(crate) model_notice: Option<String>,
+    pub(crate) recognition_name_drafts: std::collections::HashMap<u64, String>,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
     _appearance: Subscription,
@@ -83,6 +85,12 @@ impl Shell {
             .initialize_bindings(services.settings.current());
         let focus = cx.focus_handle();
         let result = services.background.dispatch(async { "worker_ready" });
+        #[cfg(test)]
+        let startup = {
+            let _ = result.recv_blocking();
+            Task::ready(())
+        };
+        #[cfg(not(test))]
         let startup = cx.spawn(async move |this, cx| {
             if let Ok(status) = result.recv().await {
                 let _ = this.update(cx, |view, cx| {
@@ -157,6 +165,7 @@ impl Shell {
             model_temperature_text: String::new(),
             model_key_input,
             model_notice: None,
+            recognition_name_drafts: Default::default(),
             model_probe_generation: 0,
             model_probe_cancel: None,
             tray: services.tray,
@@ -422,7 +431,7 @@ impl Shell {
             Ok(image) => Some(crate::recognition::recognize_input(
                 request,
                 image,
-                vane_core::recognition::RecognitionMode::Text,
+                crate::recognition::configured_settings(cx).default_mode(),
                 self.background.clone(),
                 self.locale(),
                 cx,

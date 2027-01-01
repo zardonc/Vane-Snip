@@ -7,6 +7,7 @@ use gpui::{
 use gpui_kit::component::{
     button::{DropdownButton, Toggle},
     clipboard::Clipboard,
+    input::{Editor as SourceEditor, EditorState},
     spinner::Spinner,
     text::TextView,
 };
@@ -323,6 +324,9 @@ pub struct ResultWindow {
     merge_lines: bool,
     copied: bool,
     detected_type: Option<vane_core::recognition::RecognizedType>,
+    profile_override: Option<String>,
+    source_view: bool,
+    source_editor: Entity<EditorState>,
 }
 pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
     let background = match Background::new() {
@@ -377,6 +381,7 @@ impl ResultWindow {
         let (raster, mode, background, locale) = input;
         let weak = cx.entity().downgrade();
         let focus = cx.focus_handle();
+        let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
             .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
@@ -404,6 +409,9 @@ impl ResultWindow {
             merge_lines: false,
             copied: false,
             detected_type: None,
+            profile_override: None,
+            source_view: false,
+            source_editor,
         };
         match view.manager.start(raster, mode) {
             Ok(request) => view.submit(request, cx),
@@ -523,7 +531,13 @@ impl ResultWindow {
                     } else {
                         TaskSlot::Recognition
                     };
-                    match ModelService::new(&database, &credentials).resolve(slot) {
+                    let service = ModelService::new(&database, &credentials);
+                    let resolved = if let Some(profile) = &self.profile_override {
+                        service.resolve_profile(profile, None)
+                    } else {
+                        service.resolve(slot)
+                    };
+                    match resolved {
                         Ok(model) => Ok(Some(model)),
                         Err(LlmError::Unconfigured) => Ok(None),
                         Err(error) => Err(error),
@@ -774,6 +788,49 @@ impl Render for ResultWindow {
                 cx.notify();
             }));
         let choices = preset_choices(cx, self.locale);
+        let profiles = cx
+            .try_global::<RecognitionDataDirectory>()
+            .and_then(|path| vane_core::config::SettingsDatabase::open(&path.0).ok())
+            .and_then(|db| db.model_profiles().ok())
+            .unwrap_or_default();
+        let profile_label = self
+            .profile_override
+            .as_ref()
+            .and_then(|id| profiles.iter().find(|p| &p.id == id))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| self.text("default_model"));
+        let profile_view = cx.weak_entity();
+        let default_label = self.text("default_model");
+        let model_menu = DropdownButton::new("result-model")
+            .button(pill("result-model-label", profile_label, false, p, cx))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let view = profile_view.clone();
+                let mut menu = menu.item(
+                    gpui_kit::component::menu::PopupMenuItem::new(default_label.clone()).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.profile_override = None;
+                                view.rerun(view.mode, cx);
+                            });
+                        },
+                    ),
+                );
+                for profile in &profiles {
+                    let view = profile_view.clone();
+                    let id = profile.id.clone();
+                    menu = menu.item(
+                        gpui_kit::component::menu::PopupMenuItem::new(profile.name.clone())
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                let _ = view.update(cx, |view, cx| {
+                                    view.profile_override = Some(id);
+                                    view.rerun(view.mode, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
         let choice_view = cx.weak_entity();
         let mode = DropdownButton::new("result-mode")
             .button(pill("mode", header_label, false, p, cx))
@@ -832,7 +889,18 @@ impl Render for ResultWindow {
                     "no_text"
                 }));
             }
-            if output.mode == RecognitionMode::Auto {
+            if self.source_view && output.mode == RecognitionMode::Auto {
+                let source = output.text.clone();
+                if self.source_editor.read(cx).value().as_str() != source {
+                    self.source_editor
+                        .update(cx, |editor, cx| editor.set_value(source, window, cx));
+                }
+                reading = reading.child(
+                    SourceEditor::new(&self.source_editor)
+                        .readonly(true)
+                        .h(px(480.)),
+                );
+            } else if output.mode == RecognitionMode::Auto {
                 reading = reading.child(
                     TextView::markdown("recognized-ai", output.text.clone())
                         .selectable(true)
@@ -918,6 +986,8 @@ impl Render for ResultWindow {
         let table_tsv = (self.detected_type == Some(vane_core::recognition::RecognizedType::Table))
             .then(|| vane_core::recognition::markdown_table_to_tsv(&copy_text))
             .flatten();
+        let formula = (self.detected_type == Some(vane_core::recognition::RecognizedType::Formula))
+            .then(|| copy_text.trim().trim_matches('$').trim().to_owned());
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -963,7 +1033,25 @@ impl Render for ResultWindow {
                         v.child(div().text_xs().text_color(rgb(p.muted)).child(label))
                     })
                     .child(div().flex_1())
+                    .child(
+                        pill(
+                            "source-toggle",
+                            self.text(if self.source_view {
+                                "preview"
+                            } else {
+                                "source"
+                            }),
+                            false,
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.source_view = !v.source_view;
+                            cx.notify();
+                        })),
+                    )
                     .child(mode)
+                    .child(model_menu)
                     .child(pin),
             )
             .child(reading)
@@ -1019,6 +1107,18 @@ impl Render for ResultWindow {
                                     Clipboard::new("copy-table-tsv")
                                         .label(self.text("copy_table_tsv"))
                                         .value(table),
+                                )
+                            })
+                            .when_some(formula, |v, formula| {
+                                v.child(
+                                    Clipboard::new("copy-formula-inline")
+                                        .label(self.text("copy_formula_inline"))
+                                        .value(format!("${formula}$")),
+                                )
+                                .child(
+                                    Clipboard::new("copy-formula-display")
+                                        .label(self.text("copy_formula_display"))
+                                        .value(format!("$${formula}$$")),
                                 )
                             }),
                     ),

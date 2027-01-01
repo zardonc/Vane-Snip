@@ -173,6 +173,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     SettingField::input(
                         move |cx| {
                             get.read_with(cx, |view, _| {
+                                if is_name
+                                    && let Some(draft) = view.recognition_name_drafts.get(&id)
+                                {
+                                    return draft.clone().into();
+                                }
                                 current(view)
                                     .custom
                                     .iter()
@@ -191,6 +196,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         },
                         move |value: gpui::SharedString, cx| {
                             let _ = set.update(cx, |view, cx| {
+                                if is_name && value.trim().is_empty() {
+                                    view.recognition_name_drafts.insert(id, value.to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                if is_name {
+                                    view.recognition_name_drafts.remove(&id);
+                                }
                                 update(
                                     view,
                                     |settings| {
@@ -290,8 +303,12 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                     .iter()
                                     .map(|p| p.id)
                                     .max()
-                                    .unwrap_or(0)
-                                    .saturating_add(1);
+                                    .and_then(|id| id.checked_add(1))
+                                    .unwrap_or_else(|| {
+                                        (1..u64::MAX)
+                                            .find(|id| !settings.custom.iter().any(|p| p.id == *id))
+                                            .unwrap_or(u64::MAX)
+                                    });
                                 settings.custom.push(CustomPreset {
                                     id,
                                     name: label(locale, "新提示词", "New prompt").into(),
@@ -353,7 +370,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             .id(format!("recognition-image-{dimension}")),
         );
     }
-    SettingPage::new(label(locale, "识别与提示词", "Recognition & prompts"))
+    let mut page = SettingPage::new(label(locale, "识别与提示词", "Recognition & prompts"))
         .group(
             SettingGroup::new()
                 .title(label(locale, "默认动作", "Default action"))
@@ -373,5 +390,13 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             SettingGroup::new()
                 .title(label(locale, "上传图像", "Uploaded images"))
                 .items(image_fields),
-        )
+        );
+    if let Some(notice) = view.model_notice.clone() {
+        page = page.group(
+            SettingGroup::new().item(SettingItem::render(move |_, _, _| {
+                div().child(notice.clone())
+            })),
+        );
+    }
+    page
 }

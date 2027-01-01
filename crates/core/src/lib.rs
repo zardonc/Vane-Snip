@@ -10,6 +10,7 @@ pub mod feedback;
 pub mod hotkeys;
 pub mod i18n;
 pub mod imaging;
+pub mod llm;
 pub mod ports;
 pub mod recognition;
 pub mod runtime;

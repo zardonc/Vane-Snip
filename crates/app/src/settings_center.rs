@@ -391,6 +391,7 @@ pub fn render_with_actions(
                 .title(text("fullscreen_settings"))
                 .items(vec![scope_item, output_item, directory_item]),
         ),
+        crate::models_settings::page(view, window, cx),
         SettingPage::new(text("hotkey_settings")).groups(vec![
             SettingGroup::new().title(text("global_keys")).items(
                 ShortcutAction::GLOBAL

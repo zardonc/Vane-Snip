@@ -91,5 +91,8 @@ fn profiles_reject_unsafe_urls_and_invalid_settings() {
     profile.timeout_seconds = 30;
     profile.temperature = Some(f32::NAN);
     assert!(db.save_model_profile(&profile).is_err());
+    profile.temperature = None;
+    profile.timeout_seconds = u64::MAX;
+    assert!(db.save_model_profile(&profile).is_err());
     assert!(db.model_profiles().unwrap().is_empty());
 }

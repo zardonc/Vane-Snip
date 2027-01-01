@@ -8,6 +8,7 @@ mod editor;
 mod editor_document;
 mod editor_input;
 mod editor_native;
+mod models_settings;
 mod native;
 mod output;
 mod overlay;

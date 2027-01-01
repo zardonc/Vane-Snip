@@ -109,6 +109,7 @@ impl ModelRoutes {
 
 pub struct SettingsDatabase {
     connection: Connection,
+    directory: PathBuf,
 }
 impl SettingsDatabase {
     pub fn open(directory: &Path) -> anyhow::Result<Self> {
@@ -144,7 +145,13 @@ impl SettingsDatabase {
             transaction.pragma_update(None, "user_version", 4)?;
             transaction.commit()?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            directory: directory.to_path_buf(),
+        })
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
     pub fn load(&self) -> anyhow::Result<Preferences> {
         let json: Option<String> = self
@@ -189,12 +196,13 @@ impl SettingsDatabase {
             .connection
             .prepare("SELECT value FROM model_profiles ORDER BY id")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        rows.map(|row| Ok(serde_json::from_str(&row?).context("model profile is damaged")?))
+        rows.map(|row| serde_json::from_str(&row?).context("model profile is damaged"))
             .collect()
     }
 
     pub fn save_model_profile(&self, profile: &ModelProfile) -> anyhow::Result<()> {
-        if profile.id.is_empty() || profile.id.len() > 64
+        if profile.id.is_empty()
+            || profile.id.len() > 64
             || !profile
                 .id
                 .bytes()
@@ -204,9 +212,9 @@ impl SettingsDatabase {
         }
         if profile.name.trim().is_empty()
             || profile.default_model.trim().is_empty()
-            || profile.timeout_seconds == 0
+            || !(1..=3600).contains(&profile.timeout_seconds)
         {
-            bail!("model name, profile name and a positive timeout are required");
+            bail!("model name, profile name and timeout from 1 to 3600 seconds are required");
         }
         if profile
             .temperature

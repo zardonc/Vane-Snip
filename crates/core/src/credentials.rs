@@ -81,75 +81,88 @@ impl WindowsCredentials {
     }
 
     fn load_for_update(&self) -> Result<(BTreeMap<String, String>, bool), String> {
-        match self.load() {
-            Ok(slots) => Ok((slots, false)),
-            Err(error) if error == "Corrupt credentials file" => {
-                let mut input_options = OpenOptions::new();
-                input_options.read(true).follow(FollowSymlinks::No);
-                let input = self
-                    .0
-                    .open_with("service-credentials.json", &input_options)
-                    .map_err(|error| {
-                        format!(
-                            "Could not preserve credentials (OS code {:?})",
-                            error.raw_os_error()
-                        )
-                    })?;
-                let metadata = input.metadata().map_err(|error| {
-                    format!(
-                        "Could not inspect credentials (OS code {:?})",
-                        error.raw_os_error()
-                    )
-                })?;
-                if !metadata.is_file()
-                    || metadata.file_attributes() & 0x400 != 0
-                    || metadata.len() > 65536
-                {
-                    return Err("Invalid credentials file".into());
-                }
-                let nonce = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| "Could not preserve credentials")?
-                    .as_nanos();
-                let backup = format!(".credentials-corrupt-{}-{nonce}.json", std::process::id());
-                let mut output_options = OpenOptions::new();
-                output_options
-                    .write(true)
-                    .create_new(true)
-                    .follow(FollowSymlinks::No);
-                let mut output = self
-                    .0
-                    .open_with(&backup, &output_options)
-                    .map_err(|error| {
-                        format!(
-                            "Could not preserve credentials (OS code {:?})",
-                            error.raw_os_error()
-                        )
-                    })?;
-                let copied =
-                    std::io::copy(&mut input.take(65537), &mut output).map_err(|error| {
-                        format!(
-                            "Could not preserve credentials (OS code {:?})",
-                            error.raw_os_error()
-                        )
-                    })?;
-                if copied > 65536 {
-                    return Err("Invalid credentials file".into());
-                }
-                output.sync_all().map_err(|error| {
-                    format!(
-                        "Could not preserve credentials (OS code {:?})",
-                        error.raw_os_error()
-                    )
-                })?;
-                Ok((BTreeMap::new(), true))
+        let (slots, damaged) = match self.load() {
+            Ok(slots) => {
+                let damaged = slots.iter().any(|(slot, encoded)| {
+                    valid_slot(slot).is_err()
+                        || STANDARD
+                            .decode(encoded)
+                            .ok()
+                            .and_then(|encrypted| unprotect(&encrypted, slot).ok())
+                            .map(Zeroizing::new)
+                            .is_none()
+                });
+                (slots, damaged)
             }
-            Err(error) => Err(error),
+            Err(error) if error == "Corrupt credentials file" => (BTreeMap::new(), true),
+            Err(error) => return Err(error),
+        };
+        if !damaged {
+            return Ok((slots, false));
         }
+        let mut input_options = OpenOptions::new();
+        input_options.read(true).follow(FollowSymlinks::No);
+        let input = self
+            .0
+            .open_with("service-credentials.json", &input_options)
+            .map_err(|error| {
+                format!(
+                    "Could not preserve credentials (OS code {:?})",
+                    error.raw_os_error()
+                )
+            })?;
+        let metadata = input.metadata().map_err(|error| {
+            format!(
+                "Could not inspect credentials (OS code {:?})",
+                error.raw_os_error()
+            )
+        })?;
+        if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 || metadata.len() > 65536
+        {
+            return Err("Invalid credentials file".into());
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Could not preserve credentials")?
+            .as_nanos();
+        let backup = format!(".credentials-corrupt-{}-{nonce}.json", std::process::id());
+        let mut output_options = OpenOptions::new();
+        output_options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut output = self
+            .0
+            .open_with(&backup, &output_options)
+            .map_err(|error| {
+                format!(
+                    "Could not preserve credentials (OS code {:?})",
+                    error.raw_os_error()
+                )
+            })?;
+        let copied = std::io::copy(&mut input.take(65537), &mut output).map_err(|error| {
+            format!(
+                "Could not preserve credentials (OS code {:?})",
+                error.raw_os_error()
+            )
+        })?;
+        if copied > 65536 {
+            return Err("Invalid credentials file".into());
+        }
+        output.sync_all().map_err(|error| {
+            format!(
+                "Could not preserve credentials (OS code {:?})",
+                error.raw_os_error()
+            )
+        })?;
+        Ok((slots, true))
     }
 
     fn save(&self, slots: &BTreeMap<String, String>) -> Result<(), String> {
         let content = serde_json::to_vec(slots).map_err(|_| "Could not encode credentials")?;
+        if content.len() > 65536 {
+            return Err("Credentials file is too large".into());
+        }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| "Could not create credentials file")?

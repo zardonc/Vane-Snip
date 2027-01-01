@@ -50,7 +50,7 @@ pub struct Shell {
     catalog: Catalog,
     system_language: String,
     status: &'static str,
-    background: Rc<Background>,
+    pub(crate) background: Rc<Background>,
     pub(crate) settings: SettingsService,
     pub(crate) tray: DesktopTray,
     pub(crate) recording: Option<ShortcutAction>,
@@ -63,6 +63,13 @@ pub struct Shell {
     active: Option<SharedCapture>,
     pub(crate) error: Option<String>,
     pub(crate) directory_error: Option<anyhow::Error>,
+    pub(crate) model_draft: Option<vane_core::config::ModelProfile>,
+    pub(crate) model_timeout_text: String,
+    pub(crate) model_temperature_text: String,
+    pub(crate) model_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
+    pub(crate) model_notice: Option<String>,
+    pub(crate) model_probe_generation: u64,
+    pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
     _appearance: Subscription,
     _startup: Task<()>,
     body_font: String,
@@ -134,6 +141,8 @@ impl Shell {
                 .unwrap_or(&".SystemUIFont")
                 .to_string()
         };
+        let model_key_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+        model_key_input.update(cx, |input, cx| input.set_masked(true, window, cx));
         let view = Self {
             theme: services.preferences.theme,
             language: services.preferences.language,
@@ -144,6 +153,13 @@ impl Shell {
             settings: services.settings,
             error: services.tray.hotkey_error.clone(),
             directory_error: None,
+            model_draft: None,
+            model_timeout_text: "30".into(),
+            model_temperature_text: String::new(),
+            model_key_input,
+            model_notice: None,
+            model_probe_generation: 0,
+            model_probe_cancel: None,
             tray: services.tray,
             recording: None,
             settings_pinned: false,

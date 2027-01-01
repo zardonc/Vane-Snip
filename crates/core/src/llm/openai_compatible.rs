@@ -516,7 +516,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, LlmError::Timeout);
-        assert_eq!(err.code(), "network_or_timeout");
+        assert_eq!(err.code(), "timeout");
         server.await.unwrap();
     }
 

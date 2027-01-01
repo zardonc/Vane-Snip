@@ -454,3 +454,45 @@ pub(crate) fn open(
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+
+    fn finish<T: 'static>(task: Task<T>, cx: &gpui::TestAppContext) -> T {
+        cx.run_until_parked();
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("window task did not finish"),
+        }
+    }
+
+    #[gpui::test]
+    fn concurrent_open_reuses_window_and_pin_creates_another(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(TranslationDirectory(directory.path().to_path_buf())));
+        let background = Rc::new(Background::new().unwrap());
+        let first = cx.update(|cx| open(None, background.clone(), Locale::English, cx));
+        let second = cx.update(|cx| open(None, background.clone(), Locale::Chinese, cx));
+        finish(first, cx).unwrap();
+        finish(second, cx).unwrap();
+        assert_eq!(cx.windows().len(), 1);
+        let view = cx.read(|cx| {
+            cx.global::<TranslationWindows>().0.borrow().windows[0]
+                .1
+                .upgrade()
+                .unwrap()
+        });
+        assert_eq!(view.read_with(cx, |view, _| view.locale), Locale::Chinese);
+        view.update(cx, |view, _| view.pinned = true);
+        let next = cx.update(|cx| open(None, background, Locale::English, cx));
+        finish(next, cx).unwrap();
+        assert_eq!(cx.windows().len(), 2);
+    }
+}

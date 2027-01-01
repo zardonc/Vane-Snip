@@ -66,6 +66,26 @@ pub struct Preferences {
     pub language: LocalePreference,
 }
 
+/// Non-secret configuration for one model provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelProtocol {
+    OpenAi,
+    Anthropic,
+    Gemini,
+    OpenAiCompatible,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelProfile {
+    pub id: String,
+    pub name: String,
+    pub protocol: ModelProtocol,
+    pub base_url: String,
+    pub default_model: String,
+    pub timeout_seconds: u64,
+    pub temperature: Option<f32>,
+}
+
 pub struct SettingsDatabase {
     connection: Connection,
 }
@@ -74,7 +94,7 @@ impl SettingsDatabase {
         let mut connection = Connection::open(directory.join("settings.sqlite3"))?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 2 {
+        if version > 3 {
             bail!("Settings database was created by a newer Vane-Snip version");
         }
         if version == 0 {
@@ -87,6 +107,14 @@ impl SettingsDatabase {
             let transaction = connection.transaction()?;
             transaction.execute_batch("CREATE TABLE application_settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);")?;
             transaction.pragma_update(None, "user_version", 2)?;
+            transaction.commit()?;
+        }
+        if version < 3 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE model_profiles (id TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
+            )?;
+            transaction.pragma_update(None, "user_version", 3)?;
             transaction.commit()?;
         }
         Ok(Self { connection })
@@ -126,6 +154,29 @@ impl SettingsDatabase {
         settings: &crate::settings::ApplicationSettings,
     ) -> anyhow::Result<()> {
         self.connection.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(settings)?])?;
+        Ok(())
+    }
+
+    pub fn model_profiles(&self) -> anyhow::Result<Vec<ModelProfile>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT value FROM model_profiles ORDER BY id")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?).context("model profile is damaged")?))
+            .collect()
+    }
+
+    pub fn save_model_profile(&self, profile: &ModelProfile) -> anyhow::Result<()> {
+        if profile.id.is_empty() {
+            bail!("model profile ID must not be empty");
+        }
+        self.connection.execute("INSERT INTO model_profiles(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rusqlite::params![profile.id, serde_json::to_string(profile)?])?;
+        Ok(())
+    }
+
+    pub fn delete_model_profile(&self, id: &str) -> anyhow::Result<()> {
+        self.connection
+            .execute("DELETE FROM model_profiles WHERE id=?1", [id])?;
         Ok(())
     }
 }

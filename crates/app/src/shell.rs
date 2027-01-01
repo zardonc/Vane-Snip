@@ -146,8 +146,7 @@ impl Shell {
                 .unwrap_or(&".SystemUIFont")
                 .to_string()
         };
-        let model_key_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
-        model_key_input.update(cx, |input, cx| input.set_masked(true, window, cx));
+        let model_key_input = crate::models_settings::key_input(window, cx);
         let deepl_key_input =
             cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
         let view = Self {

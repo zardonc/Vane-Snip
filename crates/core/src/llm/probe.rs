@@ -9,12 +9,30 @@ pub fn vision_test_png() -> image::ImageResult<Vec<u8>> {
 }
 
 fn letters_png(letters: [usize; 2]) -> image::ImageResult<Vec<u8>> {
-    let glyphs: [[u8; 7]; 2] = [
+    let glyphs: [[u8; 7]; 8] = [
         [
             0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
         ],
         [
             0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        [
+            0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111,
+        ],
+        [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
         ],
     ];
     let mut image = image::GrayImage::from_pixel(64, 32, image::Luma([255]));
@@ -46,6 +64,27 @@ fn letters_png(letters: [usize; 2]) -> image::ImageResult<Vec<u8>> {
     Ok(output)
 }
 
+fn challenge_for_index(index: usize) -> ([usize; 2], String) {
+    // Exclude the deterministic OK fixture from the second image.
+    let index = if index >= 1 { index + 1 } else { index };
+    let letters = [index / 8, index % 8];
+    let alphabet = b"OKABCDEF";
+    (
+        letters,
+        letters.iter().map(|&i| char::from(alphabet[i])).collect(),
+    )
+}
+
+fn random_challenge() -> Result<([usize; 2], String), LlmError> {
+    loop {
+        let mut byte = [0u8; 1];
+        getrandom::fill(&mut byte).map_err(|_| LlmError::InvalidRequest)?;
+        if byte[0] < 252 {
+            return Ok(challenge_for_index(usize::from(byte[0] % 63)));
+        }
+    }
+}
+
 pub struct ProbeResult {
     pub elapsed: std::time::Duration,
     pub response: String,
@@ -58,15 +97,10 @@ pub async fn run(
     vision: bool,
     cancel: CancellationToken,
 ) -> Result<ProbeResult, LlmError> {
-    use std::hash::{BuildHasher, Hasher};
-    let challenge = match std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish()
-        % 3
-    {
-        0 => ([0, 0], "OO"),
-        1 => ([1, 0], "KO"),
-        _ => ([1, 1], "KK"),
+    let challenge = if vision {
+        Some(random_challenge()?)
+    } else {
+        None
     };
     let mut parts = vec![LlmContentPart::Text(
         if vision {
@@ -85,7 +119,8 @@ pub async fn run(
             ),
             detail: None,
         });
-        let png = letters_png(challenge.0).map_err(|_| LlmError::InvalidRequest)?;
+        let png =
+            letters_png(challenge.as_ref().unwrap().0).map_err(|_| LlmError::InvalidRequest)?;
         parts.push(LlmContentPart::ImageDataUrl {
             url: format!(
                 "data:image/png;base64,{}",
@@ -105,18 +140,52 @@ pub async fn run(
     let start = std::time::Instant::now();
     let result = provider.complete(request, cancel, &mut |_| {}).await?;
     let expected = if vision {
-        format!("OK {}", challenge.1)
+        format!("OK {}", challenge.unwrap().1)
     } else {
         "OK".to_owned()
     };
-    let passed = result
-        .text
-        .trim()
-        .trim_matches(['"', '\'', '.', '!', ' '])
-        .eq_ignore_ascii_case(&expected);
+    let passed = response_matches(&result.text, &expected);
     Ok(ProbeResult {
         elapsed: start.elapsed(),
         response: result.text,
         passed,
     })
+}
+
+fn response_matches(response: &str, expected: &str) -> bool {
+    response
+        .trim()
+        .trim_matches(['"', '\'', '.', '!', ' '])
+        .eq_ignore_ascii_case(expected)
+}
+
+#[cfg(test)]
+mod challenge_tests {
+    use super::*;
+    #[test]
+    fn challenge_space_rejects_a_fixed_answer_for_all_but_one_image() {
+        let challenges: Vec<_> = (0..63).map(challenge_for_index).collect();
+        let distinct: std::collections::HashSet<_> =
+            challenges.iter().map(|c| c.1.clone()).collect();
+        assert_eq!(distinct.len(), 63);
+        assert!(!distinct.contains("OK"));
+        assert_eq!(challenges.iter().filter(|c| c.1 == "OO").count(), 1);
+        assert_eq!(
+            challenges
+                .iter()
+                .filter(|c| response_matches("OK OO", &format!("OK {}", c.1)))
+                .count(),
+            1
+        );
+        assert!(
+            challenges
+                .iter()
+                .all(|c| !response_matches("OK", &format!("OK {}", c.1)))
+        );
+        assert!(
+            challenges
+                .iter()
+                .all(|c| letters_png(c.0).unwrap() != vision_test_png().unwrap())
+        );
+    }
 }

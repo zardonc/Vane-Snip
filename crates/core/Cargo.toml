@@ -23,6 +23,7 @@ url = "2.5"
 markdown = "=1.0.0"
 zeroize = "1.9"
 base64 = "0.23"
+getrandom = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "stream", "system-proxy"] }
 anthropic = { version = "=0.5.0", default-features = false, features = ["native-tls", "rt-tokio", "reqwest-0_13"] }
 

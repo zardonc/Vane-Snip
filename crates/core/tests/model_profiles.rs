@@ -1,4 +1,4 @@
-use vane_core::config::{ModelProfile, ModelProtocol, SettingsDatabase};
+use vane_core::config::{ModelProfile, ModelProtocol, ModelRoute, ModelRoutes, SettingsDatabase};
 
 #[test]
 fn model_profiles_survive_reopening_and_can_be_edited_and_deleted() {
@@ -21,5 +21,75 @@ fn model_profiles_survive_reopening_and_can_be_edited_and_deleted() {
     db.save_model_profile(&profile).unwrap();
     assert_eq!(db.model_profiles().unwrap(), vec![profile]);
     db.delete_model_profile("profile-one").unwrap();
+    assert!(db.model_profiles().unwrap().is_empty());
+}
+
+#[test]
+fn routes_persist_and_question_slot_can_follow_recognition() {
+    let root = tempfile::tempdir().unwrap();
+    let db = SettingsDatabase::open(root.path()).unwrap();
+    let profile = ModelProfile {
+        id: "one".into(),
+        name: "One".into(),
+        protocol: ModelProtocol::OpenAi,
+        base_url: "https://api.openai.com/v1".into(),
+        default_model: "vision".into(),
+        timeout_seconds: 30,
+        temperature: None,
+    };
+    db.save_model_profile(&profile).unwrap();
+    let routes = ModelRoutes {
+        translation: None,
+        recognition: Some(ModelRoute {
+            profile_id: "one".into(),
+            model_override: Some("other".into()),
+        }),
+        question: None,
+    };
+    db.save_model_routes(&routes).unwrap();
+    drop(db);
+    let db = SettingsDatabase::open(root.path()).unwrap();
+    assert_eq!(db.model_routes().unwrap(), routes);
+    assert_eq!(routes.question_route(), routes.recognition.as_ref());
+    assert!(db.delete_model_profile("one").is_err());
+    let invalid = ModelRoutes {
+        translation: Some(ModelRoute {
+            profile_id: "missing".into(),
+            model_override: None,
+        }),
+        ..routes
+    };
+    assert!(db.save_model_routes(&invalid).is_err());
+}
+
+#[test]
+fn profiles_reject_unsafe_urls_and_invalid_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let db = SettingsDatabase::open(root.path()).unwrap();
+    let mut profile = ModelProfile {
+        id: "one".into(),
+        name: "Test".into(),
+        protocol: ModelProtocol::OpenAiCompatible,
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        default_model: "vision".into(),
+        timeout_seconds: 30,
+        temperature: None,
+    };
+    for url in [
+        "http://example.com/v1",
+        "https://user:secret@example.com/v1",
+        "https://example.com/v1?key=secret",
+        "http://127.0.0.2/v1",
+        "file:///tmp/a",
+    ] {
+        profile.base_url = url.into();
+        assert!(db.save_model_profile(&profile).is_err(), "accepted {url}");
+    }
+    profile.base_url = "https://example.com/v1".into();
+    profile.timeout_seconds = 0;
+    assert!(db.save_model_profile(&profile).is_err());
+    profile.timeout_seconds = 30;
+    profile.temperature = Some(f32::NAN);
+    assert!(db.save_model_profile(&profile).is_err());
     assert!(db.model_profiles().unwrap().is_empty());
 }

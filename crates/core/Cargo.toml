@@ -21,6 +21,14 @@ rqrr = "0.10"
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2.5"
 
+[target.'cfg(windows)'.dependencies]
+base64 = "0.23"
+cap-std = "4.0"
+cap-primitives = "4.0"
+cap-fs-ext = "4.0"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+zeroize = "1.9"
+
 [dev-dependencies]
 tempfile = "3"
 qrcode = { version = "0.14", default-features = false, features = ["image"] }

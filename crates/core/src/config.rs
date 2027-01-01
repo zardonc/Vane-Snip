@@ -86,6 +86,27 @@ pub struct ModelProfile {
     pub temperature: Option<f32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRoute {
+    pub profile_id: String,
+    pub model_override: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelRoutes {
+    pub translation: Option<ModelRoute>,
+    pub recognition: Option<ModelRoute>,
+    /// None follows recognition, including its model override.
+    pub question: Option<ModelRoute>,
+}
+
+impl ModelRoutes {
+    pub fn question_route(&self) -> Option<&ModelRoute> {
+        self.question.as_ref().or(self.recognition.as_ref())
+    }
+}
+
 pub struct SettingsDatabase {
     connection: Connection,
 }
@@ -94,7 +115,7 @@ impl SettingsDatabase {
         let mut connection = Connection::open(directory.join("settings.sqlite3"))?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 3 {
+        if version > 4 {
             bail!("Settings database was created by a newer Vane-Snip version");
         }
         if version == 0 {
@@ -115,6 +136,12 @@ impl SettingsDatabase {
                 "CREATE TABLE model_profiles (id TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
             )?;
             transaction.pragma_update(None, "user_version", 3)?;
+            transaction.commit()?;
+        }
+        if version < 4 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch("CREATE TABLE model_routes (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);")?;
+            transaction.pragma_update(None, "user_version", 4)?;
             transaction.commit()?;
         }
         Ok(Self { connection })
@@ -167,16 +194,108 @@ impl SettingsDatabase {
     }
 
     pub fn save_model_profile(&self, profile: &ModelProfile) -> anyhow::Result<()> {
-        if profile.id.is_empty() {
-            bail!("model profile ID must not be empty");
+        if profile.id.is_empty() || profile.id.len() > 64
+            || !profile
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            bail!("invalid model profile ID");
+        }
+        if profile.name.trim().is_empty()
+            || profile.default_model.trim().is_empty()
+            || profile.timeout_seconds == 0
+        {
+            bail!("model name, profile name and a positive timeout are required");
+        }
+        if profile
+            .temperature
+            .is_some_and(|value| !value.is_finite() || !(0.0..=2.0).contains(&value))
+        {
+            bail!("invalid model temperature");
+        }
+        let url = url::Url::parse(&profile.base_url).context("invalid model endpoint")?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            bail!("model endpoint must not contain credentials, query or fragment");
+        }
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if url.host_str().is_none()
+            || !(url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && local
+                    && profile.protocol == ModelProtocol::OpenAiCompatible))
+        {
+            bail!("model endpoint must use HTTPS, except for compatible local loopback services");
         }
         self.connection.execute("INSERT INTO model_profiles(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rusqlite::params![profile.id, serde_json::to_string(profile)?])?;
         Ok(())
     }
 
     pub fn delete_model_profile(&self, id: &str) -> anyhow::Result<()> {
-        self.connection
-            .execute("DELETE FROM model_profiles WHERE id=?1", [id])?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let routes = read_model_routes(&transaction)?;
+        if [&routes.translation, &routes.recognition, &routes.question]
+            .into_iter()
+            .flatten()
+            .any(|route| route.profile_id == id)
+        {
+            bail!("model profile is used by a task route");
+        }
+        transaction.execute("DELETE FROM model_profiles WHERE id=?1", [id])?;
+        transaction.commit()?;
         Ok(())
+    }
+
+    pub fn model_routes(&self) -> anyhow::Result<ModelRoutes> {
+        read_model_routes(&self.connection)
+    }
+
+    pub fn save_model_routes(&self, routes: &ModelRoutes) -> anyhow::Result<()> {
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        for route in [&routes.translation, &routes.recognition, &routes.question]
+            .into_iter()
+            .flatten()
+        {
+            if route
+                .model_override
+                .as_ref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                bail!("model override cannot be empty");
+            }
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_profiles WHERE id = ?1)",
+                [&route.profile_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                bail!("model route references a missing profile");
+            }
+        }
+        transaction.execute("INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(routes)?])?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+fn read_model_routes(connection: &Connection) -> anyhow::Result<ModelRoutes> {
+    let json: Option<String> = connection
+        .query_row("SELECT value FROM model_routes WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    match json {
+        Some(json) => Ok(serde_json::from_str(&json).context("model routes are damaged")?),
+        None => Ok(ModelRoutes::default()),
     }
 }

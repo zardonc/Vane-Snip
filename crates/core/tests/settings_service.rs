@@ -7,6 +7,29 @@ use vane_core::{
 };
 #[derive(Default)]
 struct SystemKeys;
+
+#[test]
+fn translation_preferences_survive_reopening_settings() {
+    use vane_core::settings::{ScreenshotTranslationMode, TranslationChannel, TranslationSettings};
+    let root = tempfile::tempdir().unwrap();
+    let mut service = SettingsService::new(SettingsDatabase::open(root.path()).unwrap()).unwrap();
+    let settings = TranslationSettings {
+        channel: TranslationChannel::DeepLPro,
+        source: "auto".into(),
+        target: "ja".into(),
+        alternate_target: "de".into(),
+        screenshot_mode: ScreenshotTranslationMode::Vision,
+    };
+    service.save_translation(settings.clone()).unwrap();
+    drop(service);
+    assert_eq!(
+        SettingsService::new(SettingsDatabase::open(root.path()).unwrap())
+            .unwrap()
+            .current()
+            .translation,
+        settings
+    );
+}
 impl HotkeyRegistration for SystemKeys {
     fn register(&mut self, _: &Shortcut) -> anyhow::Result<()> {
         Ok(())

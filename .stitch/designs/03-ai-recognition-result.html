@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+
+<html class="light" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vane-Snip · 识别结果</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface-container-high": "#eae8e6",
+            "primary-container": "#29cc57",
+            "outline-variant": "#bccbb8",
+            "surface": "#fbf9f7",
+            "tertiary": "#546160",
+            "on-tertiary-fixed": "#121e1d",
+            "on-secondary-fixed-variant": "#474747",
+            "on-primary": "#ffffff",
+            "tertiary-container": "#a7b4b3",
+            "error-container": "#ffdad6",
+            "surface-dim": "#dbdad8",
+            "surface-container": "#efedeb",
+            "outline": "#6d7b6a",
+            "inverse-surface": "#30302f",
+            "on-secondary-fixed": "#1b1b1b",
+            "surface-bright": "#fbf9f7",
+            "surface-container-low": "#f5f3f1",
+            "tertiary-fixed-dim": "#bcc9c8",
+            "on-primary-fixed-variant": "#00531c",
+            "surface-variant": "#e4e2e0",
+            "on-tertiary-fixed-variant": "#3d4949",
+            "secondary-fixed": "#e2e2e2",
+            "primary-fixed": "#6bff84",
+            "surface-container-highest": "#e4e2e0",
+            "on-error": "#ffffff",
+            "on-background": "#1b1c1b",
+            "primary": "#006e28",
+            "secondary-container": "#e2e2e2",
+            "primary-fixed-dim": "#47e26a",
+            "secondary": "#5e5e5e",
+            "on-surface": "#1b1c1b",
+            "background": "#fbf9f7",
+            "on-tertiary-container": "#3b4646",
+            "tertiary-fixed": "#d8e5e4",
+            "inverse-on-surface": "#f2f0ee",
+            "inverse-primary": "#47e26a",
+            "on-secondary": "#ffffff",
+            "on-secondary-container": "#646464",
+            "on-error-container": "#93000a",
+            "on-primary-fixed": "#002107",
+            "on-primary-container": "#00501b",
+            "on-tertiary": "#ffffff",
+            "surface-tint": "#006e28",
+            "surface-container-lowest": "#ffffff",
+            "error": "#ba1a1a",
+            "secondary-fixed-dim": "#c6c6c6",
+            "on-surface-variant": "#3d4a3c"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {},
+          "fontFamily": {
+            "headline": [
+              "\"Source Serif 4\""
+            ],
+            "display": [
+              "\"Source Serif 4\""
+            ],
+            "body": [
+              "DM Sans"
+            ],
+            "label": [
+              "DM Sans"
+            ]
+          },
+          "fontSize": {}
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      font-family: 'DM Sans', 'Noto Sans SC', sans-serif;
+    }
+    .font-serif-zh {
+      font-family: 'Source Serif 4', 'Noto Serif SC', serif;
+    }
+    .font-mono-code {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+  </style>
+</head>
+<body class="bg-surface-container-lowest text-on-surface min-h-screen flex flex-col antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<!-- 1. Single Calm Pure White Top Header (56px, crisp thin bottom hairline) -->
+<header class="h-14 w-full bg-surface-container-lowest border-b border-surface-variant px-4 flex items-center justify-between sticky top-0 z-30 shrink-0">
+<!-- Left Side: Green Dot, Serif Title, Soft Ice-Blue Status Pill -->
+<div class="flex items-center gap-3 min-w-0">
+<span aria-hidden="true" class="w-2.5 h-2.5 rounded-full bg-primary-container shrink-0"></span>
+<h1 class="font-serif-zh font-medium text-lg text-on-surface tracking-tight truncate">识别结果</h1>
+<span class="hidden sm:inline-flex items-center px-3 py-1 rounded-full bg-tertiary-fixed/70 text-on-tertiary-fixed-variant text-xs font-medium whitespace-nowrap">
+        表格与代码 · Claude 远程视觉
+      </span>
+</div>
+<!-- Right Side: Quiet Controls + Action Green Primary Capsule + Pin + Windows Controls -->
+<div class="flex items-center gap-2 shrink-0">
+<!-- 原图 Toggle Pill -->
+<button class="px-3.5 py-1.5 rounded-full text-xs font-medium hover:bg-surface-container transition-colors active:scale-95 bg-[#F5F3F1] border border-[#D4D2CE] text-[#000000]" id="toggle-source-btn" type="button">
+        原图
+      </button>
+<!-- 切换预设 ▾ Progressive Disclosure Dropdown -->
+<div class="relative">
+<button class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-xs font-medium text-on-surface bg-surface-container-lowest border border-surface-variant hover:bg-surface-container-low transition-colors active:scale-95" id="preset-dropdown-btn" type="button">
+<span>切换预设</span>
+<span class="material-symbols-outlined text-[16px] leading-none" data-icon="expand_more">expand_more</span>
+</button>
+<!-- Dropdown Menu -->
+<div class="hidden absolute right-0 mt-2 w-60 rounded-2xl bg-surface-container-lowest border border-surface-variant shadow-lg py-2 z-40" id="preset-dropdown-menu">
+<div class="px-3.5 py-1.5 text-[11px] font-medium text-secondary">内置预设</div>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low flex items-center justify-between" type="button">
+<span>表格与代码</span>
+<span class="material-symbols-outlined text-[16px] text-primary" data-icon="check">check</span>
+</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">纯文本提取</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">学术公式 (LaTeX)</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">结构化 JSON</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">文档摘要</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">UI 文案校对</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low" type="button">发票 / 单据字段</button>
+<div class="my-1.5 border-t border-surface-variant"></div>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-on-surface hover:bg-surface-container-low flex items-center justify-between" type="button">
+<span>自定义预设…</span>
+<span class="material-symbols-outlined text-[15px] text-secondary" data-icon="tune">tune</span>
+</button>
+<button class="preset-option w-full text-left px-3.5 py-2 text-xs text-primary font-medium hover:bg-surface-container-low flex items-center justify-between" type="button">
+<span>用本地 OCR 重新识别</span>
+<span class="material-symbols-outlined text-[15px]" data-icon="refresh">refresh</span>
+</button>
+</div>
+</div>
+<!-- 复制 Markdown ▾ Primary Action Green Capsule -->
+<div class="relative inline-flex items-center rounded-full bg-primary-container shadow-sm text-[#002107]">
+<button class="pl-4 pr-2.5 py-1.5 text-xs rounded-l-full hover:opacity-95 transition-opacity active:scale-95 font-semibold" id="copy-md-btn" type="button">
+          复制 Markdown
+        </button>
+<button aria-label="更多复制选项" class="pr-2.5 pl-1 py-1.5 rounded-r-full border-l hover:opacity-95 transition-opacity border-[#002107]/20" id="copy-md-menu-btn" type="button">
+<span class="material-symbols-outlined text-[16px] leading-none" data-icon="expand_more">expand_more</span>
+</button>
+</div>
+<!-- 钉住 Pin Icon Toggle -->
+<button class="ml-1 w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors active:scale-95" id="pin-btn" title="钉住窗口" type="button">
+<span class="material-symbols-outlined text-[18px]" data-icon="push_pin">push_pin</span>
+</button>
+<!-- Standard Windows 11 Window Controls -->
+<div class="hidden sm:flex items-center ml-1 pl-2 border-l border-surface-variant gap-0.5">
+<button class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors" title="最小化" type="button">
+<span class="material-symbols-outlined text-[16px]" data-icon="remove">remove</span>
+</button>
+<button class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-surface-container-low hover:text-on-surface transition-colors" title="最大化" type="button">
+<span class="material-symbols-outlined text-[15px]" data-icon="crop_square">crop_square</span>
+</button>
+<button class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary hover:bg-error-container hover:text-on-error-container transition-colors" title="关闭" type="button">
+<span class="material-symbols-outlined text-[17px]" data-icon="close">close</span>
+</button>
+</div>
+</div>
+</header>
+<!-- 2. Airy Centered Reading Sheet -->
+<main class="flex-1 w-full bg-surface-container-lowest">
+<div class="max-w-[920px] mx-auto px-6 sm:px-10 py-8 sm:py-10 space-y-8">
+<!-- Collapsible Warm Oatmeal Source Strip -->
+<section class="rounded-full bg-surface-container-low border border-surface-variant px-4 py-2 flex flex-wrap items-center justify-between gap-3 transition-all" id="source-strip">
+<div class="flex items-center gap-3 min-w-0">
+<img class="w-14 h-9 rounded-lg object-cover border border-surface-variant shrink-0" data-alt="A crisp, clean miniature screenshot of a light-mode technical benchmark document on a Windows 11 desktop, showing a structured comparison table and a dark code snippet with subtle Gaussian mosaic redaction over sensitive API keys, styled in pure white and warm oatmeal tones." src="https://lh3.googleusercontent.com/aida-public/AB6AXuC8tzzqHE-_km3bDIb-IX32Fwd0pZNRQOO5mQL_m_FB_4_b3d6iLZ6OC7kF1Z_z4eTBB23-qlNI95hl9nhOvxGEEW2xX9VdQOuOmuzrO14aZ4FH4FuLbouhDlPNEgJF4fHbErFtBPCx9TstPiFOT1Vh42Vcp25md69LzcxsbctucFrbyf56kL_HYuG_8RX_PWMUUqHepjQsrUlliv1zlDFoXvBj1CSRwzo7xIqfu5lhzDbUtkeplNAocQZCNOGWnw"/>
+<span class="font-mono-code text-xs text-secondary truncate">
+            1024 × 640 · 已预检无二维码 · 马赛克已烤入
+          </span>
+</div>
+<div class="flex items-center gap-4 text-xs font-medium shrink-0 pr-1">
+<button class="text-on-surface-variant hover:text-on-surface transition-colors" type="button">转为翻译</button>
+<button class="text-primary hover:underline transition-colors" type="button">用本地 OCR 重试</button>
+</div>
+</section>
+<!-- Bookish Serif Section Heading (Zero uppercase eyebrow) -->
+<section class="pt-1">
+<h2 class="font-serif-zh font-medium text-2xl sm:text-[28px] leading-tight text-on-surface tracking-tight">
+          本地离线 OCR 引擎对比
+        </h2>
+</section>
+<!-- Soft Sage Pastel Stage (Houses clean pure-white inner table card) -->
+<section class="rounded-[24px] bg-outline-variant/25 border border-outline-variant/60 p-4 sm:p-6">
+<div class="rounded-2xl bg-surface-container-lowest border border-surface-variant overflow-hidden">
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-surface-variant bg-surface-container-low/50">
+<th class="py-3.5 px-5 text-xs font-medium text-secondary">引擎方案</th>
+<th class="py-3.5 px-5 text-xs font-medium text-secondary">安装包增量</th>
+<th class="py-3.5 px-5 text-xs font-medium text-secondary">平均耗时</th>
+<th class="py-3.5 px-5 text-xs font-medium text-secondary">适用场景</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-surface-variant text-sm">
+<tr class="hover:bg-surface-container-low/40 transition-colors">
+<td class="py-4 px-5 font-mono-code text-[13px] font-medium text-on-surface">Windows.Media.Ocr</td>
+<td class="py-4 px-5">
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-primary-fixed/40 text-on-primary-fixed-variant font-mono-code text-xs font-medium">
+                      0 MB
+                    </span>
+</td>
+<td class="py-4 px-5">
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-primary-fixed/40 text-on-primary-fixed-variant font-mono-code text-xs font-medium">
+                      38 ms
+                    </span>
+</td>
+<td class="py-4 px-5 text-on-surface-variant">系统原生、轻量快速、常规横排文本</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors">
+<td class="py-4 px-5 font-mono-code text-[13px] font-medium text-on-surface">PP-OCRv5 Mobile</td>
+<td class="py-4 px-5 font-mono-code text-xs text-secondary">+14.2 MB</td>
+<td class="py-4 px-5 font-mono-code text-xs text-secondary">92 ms</td>
+<td class="py-4 px-5 text-on-surface-variant">中英混排、截屏小字、低对比度界面</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors">
+<td class="py-4 px-5 font-mono-code text-[13px] font-medium text-on-surface">PP-OCRv5 Server</td>
+<td class="py-4 px-5 font-mono-code text-xs text-secondary">+68.5 MB</td>
+<td class="py-4 px-5 font-mono-code text-xs text-secondary">245 ms</td>
+<td class="py-4 px-5 text-on-surface-variant">复杂版面、密集表格、高精度离线归档</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+<!-- Crisp Dark Code Stage -->
+<section class="rounded-[24px] bg-on-surface text-inverse-on-surface p-5 sm:p-6">
+<div class="flex items-center justify-between mb-4">
+<span class="font-mono-code text-xs text-tertiary-fixed-dim px-2.5 py-1 rounded-full bg-inverse-surface">
+            rust
+          </span>
+<button class="px-3.5 py-1.5 rounded-full bg-surface-container-lowest text-on-surface text-xs font-medium hover:bg-surface-container-low transition-colors active:scale-95" id="copy-code-btn" type="button">
+            复制代码
+          </button>
+</div>
+<pre class="font-mono-code text-[13px] leading-relaxed overflow-x-auto text-inverse-on-surface"><code><span class="text-primary-fixed-dim">pub struct</span> <span class="text-tertiary-fixed">OcrPipeline</span>;
+
+<span class="text-primary-fixed-dim">impl</span> <span class="text-tertiary-fixed">OcrPipeline</span> {
+    <span class="text-primary-fixed-dim">pub fn</span> <span class="text-primary-fixed">recognize</span>(image: &amp;[u8]) -&gt; <span class="text-tertiary-fixed">Result</span>&lt;String, OcrError&gt; {
+        <span class="text-tertiary-fixed-dim">// 本地离线推理：预处理 + 模型前向</span>
+        <span class="text-primary-fixed-dim">let</span> pre = preprocess_luma(image)?;
+        <span class="text-primary-fixed-dim">let</span> text = infer_local_ocr(&amp;pre)?;
+        Ok(text)
+    }
+}</code></pre>
+</section>
+<!-- Soft Ice-Blue Formula Bar -->
+<section class="rounded-[20px] bg-tertiary-fixed/55 border border-tertiary-fixed-dim/70 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+<div class="flex items-center gap-4 min-w-0">
+<span class="px-2.5 py-0.5 rounded-full bg-surface-container-lowest text-on-tertiary-fixed-variant font-mono-code text-xs font-medium border border-tertiary-fixed-dim/60 shrink-0">
+            LaTeX
+          </span>
+<code class="font-mono-code text-sm sm:text-[15px] text-on-tertiary-fixed truncate">
+            $T_{total} = T_{pre} + T_{infer}$
+          </code>
+</div>
+<button class="px-3.5 py-1.5 rounded-full bg-surface-container-lowest text-on-surface text-xs font-medium border border-surface-variant hover:bg-surface-container-low transition-colors active:scale-95 shrink-0" id="copy-latex-btn" type="button">
+          复制 LaTeX
+        </button>
+</section>
+</div>
+</main>
+<!-- 3. Quiet Single-Line Footer -->
+<footer class="w-full py-5 px-6 text-center bg-surface-container-lowest">
+<p class="text-xs text-secondary">
+      图像与结果仅保存在内存中，关闭窗口即自动清空
+    </p>
+</footer>
+<script>
+    // Toggle Source Strip ("原图")
+    const toggleSourceBtn = document.getElementById('toggle-source-btn');
+    const sourceStrip = document.getElementById('source-strip');
+    toggleSourceBtn.addEventListener('click', () => {
+      const isHidden = sourceStrip.classList.toggle('hidden');
+      toggleSourceBtn.classList.toggle('bg-on-surface', !isHidden);
+      toggleSourceBtn.classList.toggle('text-on-primary', !isHidden);
+      toggleSourceBtn.classList.toggle('bg-surface-container-low', isHidden);
+      toggleSourceBtn.classList.toggle('text-on-surface-variant', isHidden);
+    });
+
+    // Preset Dropdown ("切换预设 ▾")
+    const presetBtn = document.getElementById('preset-dropdown-btn');
+    const presetMenu = document.getElementById('preset-dropdown-menu');
+    presetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      presetMenu.classList.toggle('hidden');
+    });
+    document.addEventListener('click', () => {
+      presetMenu.classList.add('hidden');
+    });
+
+    // Pin Toggle ("钉住")
+    const pinBtn = document.getElementById('pin-btn');
+    pinBtn.addEventListener('click', () => {
+      const icon = pinBtn.querySelector('.material-symbols-outlined');
+      const isPinned = pinBtn.classList.toggle('bg-on-surface');
+      pinBtn.classList.toggle('text-on-primary', isPinned);
+      pinBtn.classList.toggle('text-secondary', !isPinned);
+      icon.style.fontVariationSettings = isPinned ? "'FILL' 1" : "'FILL' 0";
+    });
+
+    // Copy Feedback Helper
+    function attachCopyFeedback(btnId, defaultLabel) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        btn.textContent = '已复制';
+        setTimeout(() => {
+          btn.textContent = defaultLabel;
+        }, 1400);
+      });
+    }
+    attachCopyFeedback('copy-md-btn', '复制 Markdown');
+    attachCopyFeedback('copy-code-btn', '复制代码');
+    attachCopyFeedback('copy-latex-btn', '复制 LaTeX');
+  </script>
+</body></html>

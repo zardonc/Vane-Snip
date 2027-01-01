@@ -1,0 +1,5 @@
+# Copy to .cargo/config.toml; use a distinct target-dir for each checkout.
+# Intermediate build-dir is inherited from this workstation's user config.
+[build]
+target = "x86_64-pc-windows-msvc"
+target-dir = "C:/Users/inthe/IdeaProjects/cargo-build-cache/targets/vane-snip-main"

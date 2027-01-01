@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-29T12:58:00-07:00",
+  "title": "Design System: Vane-Snip (Hands-On Optimism · Fresh Minimal Desktop)",
+  "extensions": {
+    "colorMeta": {
+      "action-green": {
+        "role": "primary",
+        "displayName": "Action Green",
+        "canonical": "#29CC57",
+        "tonalRamp": ["#003912", "#00531C", "#006E28", "#169B41", "#29CC57", "#5EE07E", "#A6F4B7", "#E6FAEC"]
+      },
+      "black-ink": {
+        "role": "secondary",
+        "displayName": "Black Ink",
+        "canonical": "#000000",
+        "tonalRamp": ["#000000", "#141619", "#2C2E30", "#4A4D50", "#666666", "#999999", "#CCCCCC", "#F2F2F2"]
+      },
+      "demo-sage": {
+        "role": "tertiary",
+        "displayName": "Demonstration Sage",
+        "canonical": "#E7EEE2",
+        "tonalRamp": ["#132619", "#264630", "#3F6B4D", "#668F72", "#97B89F", "#C8DBC9", "#E7EEE2", "#F6FAF5"]
+      },
+      "reassurance-aqua": {
+        "role": "tertiary",
+        "displayName": "Reassurance Aqua",
+        "canonical": "#EAF7F6",
+        "tonalRamp": ["#0B2D2C", "#164E4C", "#257270", "#4E9A98", "#87C2C0", "#BEE2E0", "#EAF7F6", "#F7FCFC"]
+      },
+      "demo-peach": {
+        "role": "tertiary",
+        "displayName": "Demonstration Peach",
+        "canonical": "#FFEDE0",
+        "tonalRamp": ["#4A1806", "#7D2C0F", "#B43414", "#D9663B", "#F29974", "#FCC5A8", "#FFEDE0", "#FFF8F3"]
+      },
+      "oatmeal": {
+        "role": "neutral",
+        "displayName": "Warm Oatmeal",
+        "canonical": "#F5F3F1",
+        "tonalRamp": ["#262422", "#474440", "#6B6762", "#948F88", "#BFB9B2", "#E4E4E4", "#F5F3F1", "#FFFFFF"]
+      }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Serif Headline", "purpose": "Bookish Medium-weight window and section titles." },
+      "feature-title": { "displayName": "Feature Title", "purpose": "Clean sans sub-headings inside pastel showcase shells." },
+      "body": { "displayName": "Body", "purpose": "Everyday bilingual reading, table cells, and setting descriptions." },
+      "control": { "displayName": "Control", "purpose": "Buoyant pill CTA labels and Black Ink Showcase Tabs." },
+      "caption": { "displayName": "Caption", "purpose": "Pastel semantic tags, engine timings, and quiet privacy notes." },
+      "mono": { "displayName": "Mono", "purpose": "Code blocks, LaTeX, pixel readouts, shortcuts, and localhost MCP URLs." }
+    },
+    "shadows": [
+      {
+        "name": "soft-action",
+        "value": "0 4px 7px rgba(0, 0, 0, 0.05)",
+        "purpose": "Subtle buoyant lift for Action Green primary pills and paired white pills."
+      },
+      {
+        "name": "floating-overlay",
+        "value": "0 8px 24px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04)",
+        "purpose": "Reserved strictly for floating capture bars, dropdown popovers, pixel loupe, and the editor bottom tool dock."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-tab",
+        "value": "cubic-bezier(0, 0, 0.2, 1)",
+        "purpose": "Clean 200ms transitions for Showcase Tab switches and popover reveals."
+      }
+    ],
+    "breakpoints": [
+      { "name": "compact-desktop", "value": "1024px" },
+      { "name": "standard-desktop", "value": "1280px" },
+      { "name": "wide-desktop", "value": "1440px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Action Green Primary Pill",
+      "kind": "button",
+      "refersTo": "pill-green",
+      "description": "Buoyant primary action pill for capture, export/recognize, copy, and immediate snip CTAs.",
+      "html": "<button class=\"ds-pill-green\">脱敏并识别 ▾</button>",
+      "css": ".ds-pill-green { display: inline-flex; align-items: center; gap: 6px; padding: 10px 20px; border-radius: 9999px; background: #29CC57; color: #002107; border: none; box-shadow: 0 4px 7px rgba(0,0,0,0.05); font-family: 'DM Sans', 'Noto Sans SC', sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 200ms ease-out; } .ds-pill-green:hover { background: #22B54B; }"
+    },
+    {
+      "name": "Black Showcase Tab Pill",
+      "kind": "nav",
+      "refersTo": "pill-tab-active",
+      "description": "Active navigation tab, active Pin toggle, and active floating dock tool pill.",
+      "html": "<button class=\"ds-tab-active\">模型与本地 OCR</button>",
+      "css": ".ds-tab-active { display: inline-flex; align-items: center; padding: 10px 18px; border-radius: 9999px; background: #000000; color: #FFFFFF; border: none; font-family: 'DM Sans', 'Noto Sans SC', sans-serif; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; }"
+    },
+    {
+      "name": "White Outlined Pill",
+      "kind": "button",
+      "refersTo": "pill-white",
+      "description": "Quiet secondary pill with 1px Oat Edge border for copy, export, and preset menus.",
+      "html": "<button class=\"ds-pill-white\">切换预设 ▾</button>",
+      "css": ".ds-pill-white { display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 9999px; background: #FFFFFF; color: #000000; border: 1px solid #E4E4E4; font-family: 'DM Sans', 'Noto Sans SC', sans-serif; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 200ms ease-out; } .ds-pill-white:hover { background: #F5F3F1; }"
+    },
+    {
+      "name": "Demonstration Sage Local Pill",
+      "kind": "chip",
+      "refersTo": "stage-sage",
+      "description": "Soft botanical pastel pill marking local offline OCR and privacy-safe execution.",
+      "html": "<span class=\"ds-chip-sage\">本地离线</span>",
+      "css": ".ds-chip-sage { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 9999px; background: #E7EEE2; color: #1A7A3A; font-family: 'DM Sans', 'Noto Sans SC', sans-serif; font-size: 12.5px; font-weight: 500; white-space: nowrap; }"
+    },
+    {
+      "name": "Demonstration Peach Risk Pill",
+      "kind": "chip",
+      "refersTo": "pill-peach-risk",
+      "description": "Warm pastel pill marking remote AI presets and high-risk MCP opt-in tools.",
+      "html": "<span class=\"ds-chip-peach\">高敏 · 托盘提醒</span>",
+      "css": ".ds-chip-peach { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 9999px; background: #FFEDE0; color: #B43414; font-family: 'DM Sans', 'Noto Sans SC', sans-serif; font-size: 12.5px; font-weight: 500; white-space: nowrap; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Hands-On Optimism — Fresh Minimal Desktop",
+    "overview": "Adapted directly from brilliant.org-DESIGN.md for Vane-Snip's Windows 64-bit desktop screenshot, annotation, local OCR, recognition, and translation utility. Pure White (#FFFFFF) and Warm Oatmeal (#F5F3F1) dominate every window, paired with bookish contemporary serif headlines (Source Serif 4 / Lora / Noto Serif SC), unshowy geometric sans UI (DM Sans / Noto Sans SC), buoyant Action Green (#29CC57) primary pills, crisp Black Ink (#000000) active showcase tabs, and restrained pastel demonstration stages (#E7EEE2 Sage, #EAF7F6 Aqua, #F0F8FA Ice, #FFEDE0 Peach).",
+    "keyCharacteristics": [
+      "Daylight-fresh Pure White and Warm Oatmeal canvases framed by thin 1px #E4E4E4 Oat Edge borders.",
+      "Buoyant Action Green (#29CC57) focused strictly on primary calls to action, capture selection bounds, ON toggle switches, and download progress.",
+      "Bookish Medium-weight serif page titles paired with clean geometric sans reading copy and zero uppercase eyebrows.",
+      "Purposeful pastel stages: Demonstration Sage (#E7EEE2) for local offline OCR and comparison tables, Reassurance Aqua (#EAF7F6) for MCP security and translated reading output, and Demonstration Peach (#FFEDE0) for remote AI and high-risk warnings."
+    ],
+    "rules": [
+      {
+        "name": "The Action-Green Concentration Rule",
+        "body": "Concentrate #29CC57 in primary actions, selection handles, ON switches, and small active cues—never flood whole backgrounds with saturated green.",
+        "section": "colors"
+      },
+      {
+        "name": "The Bookish-Serif + Clean-Sans Rule",
+        "body": "Reserve Source Serif 4 / Lora / Noto Serif SC (Medium 500) for window/section titles and DM Sans / Noto Sans SC (Regular 400 / Medium 500) for concrete UI controls and explanations—never turn every heading into the same heavy sans weight.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "Do keep Pure White and Warm Oatmeal as the dominant canvas so pastel stages and Action Green feel airy and fresh.",
+      "Do pair serif section titles with clean sans controls and zero uppercase eyebrows.",
+      "Do keep every window header to one calm row with at most 3–4 primary controls.",
+      "Do keep OFF switches at clearly perceptible contrast (#8B949B slate with white thumb) on Reassurance Aqua panels."
+    ],
+    "donts": [
+      "Don't cover large backgrounds in saturated green or stack heavy drop shadows on pastel cards.",
+      "Don't add double-stacked toolbars or permanent cluttered inspector panels.",
+      "Don't reuse Brilliant or Koji names, logos, mascots, or educational claims."
+    ]
+  }
+}

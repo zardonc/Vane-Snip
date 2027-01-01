@@ -67,6 +67,8 @@ pub struct Shell {
     pub(crate) model_timeout_text: String,
     pub(crate) model_temperature_text: String,
     pub(crate) model_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
+    pub(crate) deepl_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
+    translation_view: Option<gpui::Entity<crate::translation::TranslationView>>,
     pub(crate) model_notice: Option<String>,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
@@ -112,6 +114,9 @@ impl Shell {
                         DesktopEvent::WindowCapture => {
                             view.request_capture_mode(CaptureMode::Window, window, cx)
                         }
+                        DesktopEvent::TranslateCapture => {
+                            view.request_capture_translation(window, cx)
+                        }
                         DesktopEvent::Open => native::show(window),
                         DesktopEvent::Notice(message) => view.tray.notify(&message),
                         DesktopEvent::CaptureEnded => {
@@ -143,6 +148,8 @@ impl Shell {
         };
         let model_key_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         model_key_input.update(cx, |input, cx| input.set_masked(true, window, cx));
+        let deepl_key_input =
+            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
         let view = Self {
             theme: services.preferences.theme,
             language: services.preferences.language,
@@ -157,6 +164,8 @@ impl Shell {
             model_timeout_text: "30".into(),
             model_temperature_text: String::new(),
             model_key_input,
+            deepl_key_input,
+            translation_view: None,
             model_notice: None,
             model_probe_generation: 0,
             model_probe_cancel: None,
@@ -254,6 +263,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_capture_with_translation(mode, false, window, cx);
+    }
+    fn request_capture_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_capture_with_translation(CaptureMode::Region, true, window, cx);
+    }
+    fn request_capture_with_translation(
+        &mut self,
+        mode: CaptureMode,
+        translate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture_pending
             || self
                 .active
@@ -278,6 +299,7 @@ impl Shell {
             cursor,
             preferences: self.settings.current().clone(),
             events: Some(self.tray.sender()),
+            translate,
         };
         cx.spawn(async move |this, cx| {
             let result = match frames.recv().await {
@@ -509,7 +531,60 @@ pub fn top_bar(actions: Vec<gpui::AnyElement>, palette: Palette) -> gpui::Div {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_appearance(self.appearance(window));
+        if let Some(view) = self.translation_view.clone() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div().h(px(48.)).px_4().flex().items_center().child(
+                        pill(
+                            "translation-back",
+                            if self.locale() == Locale::Chinese {
+                                "返回"
+                            } else {
+                                "Back"
+                            },
+                            false,
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.translation_view = None;
+                            cx.notify();
+                        })),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().child(view))
+                .into_any_element();
+        }
         let actions = vec![
+            div()
+                .child(
+                    pill(
+                        "open-translation",
+                        if self.locale() == Locale::Chinese {
+                            "文本翻译"
+                        } else {
+                            "Text translation"
+                        },
+                        false,
+                        p,
+                        cx,
+                    )
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        let directory = v.settings.database().directory().to_path_buf();
+                        let background = v.background.clone();
+                        let locale = v.locale();
+                        v.translation_view = Some(cx.new(|cx| {
+                            crate::translation::TranslationView::new(
+                                directory, background, locale, window, cx,
+                            )
+                        }));
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
             div()
                 .debug_selector(|| "open-local-image-action".into())
                 .child(
@@ -525,7 +600,7 @@ impl Render for Shell {
                 )
                 .into_any_element(),
         ];
-        crate::settings_center::render_with_actions(self, window, cx, actions)
+        crate::settings_center::render_with_actions(self, window, cx, actions).into_any_element()
     }
 }
 #[cfg(test)]

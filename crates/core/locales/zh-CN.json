@@ -1,5 +1,5 @@
 {
-  "capture": "框选截图", "open": "打开 Vane-Snip", "quit": "退出",
+  "capture": "框选截图", "open": "打开 Vane-Snip", "quit": "退出", "key_translate": "截图翻译",
   "title": "捕捉，表达清晰。", "subtitle": "为你的下一个想法，留一处清爽的空间。",
   "start": "立即截图", "offline": "本地离线", "private": "画面始终由你掌握",
   "remote": "需要时，再交给 AI", "ready": "已就绪", "loading": "正在启动…",

@@ -558,3 +558,123 @@ fn configured_deepl_uses_an_independent_credential_store() {
         b"translation-secret"
     );
 }
+
+#[tokio::test]
+async fn screenshot_session_publishes_source_before_streaming_translation() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use vane_core::recognition::{TextEngine, TextRecognition};
+    use vane_core::translation::{ScreenshotTranslation, ScreenshotTranslationEvent};
+    struct Ocr;
+    impl TextEngine for Ocr {
+        fn recognize(
+            &self,
+            _: image::GrayImage,
+            _: CancellationToken,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<TextRecognition>> + Send>,
+        > {
+            Box::pin(async {
+                Ok(TextRecognition {
+                    text: "Hello".into(),
+                    language: "en".into(),
+                })
+            })
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = socket.read(&mut bytes).await.unwrap();
+        let body = r#"[[["Bonjour","Hello"]],null,"en"]"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let service = TranslationService::quick_at(
+        QuickProvider::Google,
+        format!("http://{address}"),
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    let mut session = ScreenshotTranslation::new(service);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    session
+        .start_with_events(
+            vane_core::ports::Raster {
+                width: 2,
+                height: 2,
+                rgba: vec![255; 16],
+            },
+            Arc::new(Ocr),
+            TranslationRequest {
+                text: String::new(),
+                source: "auto".into(),
+                target: "fr".into(),
+                alternate_target: "en".into(),
+            },
+            &mut move |event| observed.lock().unwrap().push(event),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            ScreenshotTranslationEvent::Source("Hello".into()),
+            ScreenshotTranslationEvent::Delta("Bonjour".into())
+        ]
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn vision_translation_sends_the_image_and_streams_the_answer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use vane_core::llm::openai_compatible::OpenAiCompatibleProvider;
+    use vane_core::translation::translate_image_with_model;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 16384];
+        let n = socket.read(&mut bytes).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes[..n]).contains("data:image/png;base64,"));
+        let body =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Bonjour\"}}]}\n\ndata: [DONE]\n\n";
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    });
+    let provider = OpenAiCompatibleProvider::new(format!("http://{address}"), "");
+    let image = vane_core::ports::Raster {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+    };
+    let mut streamed = String::new();
+    let result = translate_image_with_model(
+        &provider,
+        "fixture",
+        None,
+        vane_core::translation::ImageTranslationRequest {
+            image,
+            target: "fr".into(),
+        },
+        Duration::from_secs(3),
+        CancellationToken::new(),
+        &mut |s| streamed.push_str(s),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, "Bonjour");
+    assert_eq!(streamed, "Bonjour");
+    server.await.unwrap();
+}

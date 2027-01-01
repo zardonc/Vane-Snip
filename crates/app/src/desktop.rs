@@ -20,6 +20,7 @@ pub enum DesktopEvent {
     Capture,
     Fullscreen,
     WindowCapture,
+    TranslateCapture,
     Open,
     Quit,
     CaptureEnded,
@@ -186,6 +187,7 @@ impl DesktopTray {
                     ShortcutAction::Region => DesktopEvent::Capture,
                     ShortcutAction::Fullscreen => DesktopEvent::Fullscreen,
                     ShortcutAction::Window => DesktopEvent::WindowCapture,
+                    ShortcutAction::Translate => DesktopEvent::TranslateCapture,
                     ShortcutAction::Settings => DesktopEvent::Open,
                     _ => return,
                 };

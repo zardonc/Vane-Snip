@@ -292,6 +292,7 @@ enum ExportAction {
     Copy,
     Save,
     Recognize(RecognitionMode),
+    Translate,
 }
 pub struct Editor {
     id: u64,
@@ -753,7 +754,7 @@ impl Editor {
         if self.busy {
             return;
         }
-        let request = if matches!(action, ExportAction::Recognize(_)) {
+        let request = if matches!(action, ExportAction::Recognize(_) | ExportAction::Translate) {
             Some(crate::recognition::begin_input(cx))
         } else {
             None
@@ -763,7 +764,7 @@ impl Editor {
             native::release_mouse();
             self.document.commit(drag.before);
         }
-        let owner = if matches!(action, ExportAction::Recognize(_)) {
+        let owner = if matches!(action, ExportAction::Recognize(_) | ExportAction::Translate) {
             0
         } else {
             match native::hwnd(window) {
@@ -779,7 +780,8 @@ impl Editor {
         let source = self.source.clone();
         let scene = self.document.scene.clone();
         let renderer = self.renderer.clone();
-        let visible = !matches!(action, ExportAction::Recognize(_)) || !self.ignore_annotations;
+        let visible = !matches!(action, ExportAction::Recognize(_) | ExportAction::Translate)
+            || !self.ignore_annotations;
         let replace_prompt = self.text("replace_image");
         let result = self.background.dispatch(async move {
             let raster = renderer
@@ -798,6 +800,7 @@ impl Editor {
                     Ok(None)
                 }
                 ExportAction::Recognize(_) => Ok(Some(raster)),
+                ExportAction::Translate => Ok(Some(raster)),
             }
         });
         #[cfg(test)]
@@ -823,6 +826,17 @@ impl Editor {
                 }
                 match result {
                     Ok(Ok(Some(raster))) => {
+                        if matches!(action, ExportAction::Translate) {
+                            crate::translation::open(
+                                Some(raster),
+                                view.background.clone(),
+                                view.locale,
+                                cx,
+                            )
+                            .detach_and_log_err(cx);
+                            cx.notify();
+                            return;
+                        }
                         if let (ExportAction::Recognize(mode), Some(request)) = (action, request) {
                             if let Some(hook) = cx.try_global::<RecognitionHook>().map(|h| h.0) {
                                 let task = hook(
@@ -1205,6 +1219,11 @@ impl Editor {
         let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
+        let translate = if self.locale == Locale::Chinese {
+            "截图翻译"
+        } else {
+            "Translate screenshot"
+        };
         let ignore_label = self.text("editor_ignore_annotations");
         DropdownButton::new("editor-recognition-dropdown")
             .button(
@@ -1224,6 +1243,7 @@ impl Editor {
                 let text = menu_weak.clone();
                 let qr = menu_weak.clone();
                 let toggle = menu_weak.clone();
+                let translation = menu_weak.clone();
                 menu.item(
                     PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
                         let _ = text.update(cx, |v, cx| {
@@ -1238,6 +1258,10 @@ impl Editor {
                         });
                     }),
                 )
+                .item(PopupMenuItem::new(translate).on_click(move |_, w, cx| {
+                    let _ =
+                        translation.update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
+                }))
                 .separator()
                 .item(
                     PopupMenuItem::new(ignore_label.clone())

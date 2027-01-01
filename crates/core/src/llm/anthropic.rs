@@ -54,7 +54,8 @@ impl LlmProvider for AnthropicProvider {
             if self.key.is_empty() {
                 return Err(LlmError::CredentialMissing);
             }
-            let url = reqwest::Url::parse(&self.base_url).map_err(|_| LlmError::InvalidRequest)?;
+            let mut url =
+                reqwest::Url::parse(&self.base_url).map_err(|_| LlmError::InvalidRequest)?;
             if url.host_str().is_none()
                 || !url.username().is_empty()
                 || url.password().is_some()
@@ -65,6 +66,13 @@ impl LlmProvider for AnthropicProvider {
                         && super::openai_compatible::is_loopback_base_url(&self.base_url)))
             {
                 return Err(LlmError::InvalidRequest);
+            }
+            // The SDK appends /v1/messages. Accept either an SDK-style base or
+            // a base ending in /v1, without dropping any preceding proxy path.
+            let path = url.path().trim_end_matches('/');
+            if let Some(prefix) = path.strip_suffix("/v1") {
+                let prefix = prefix.to_owned();
+                url.set_path(&prefix);
             }
             if request.model.trim().is_empty() {
                 return Err(LlmError::Unconfigured);
@@ -135,7 +143,7 @@ impl LlmProvider for AnthropicProvider {
             let http = super::shared_http_client()?;
             let client = anthropic::Client::builder()
                 .api_key(self.key.to_string())
-                .base_url(&self.base_url)
+                .base_url(url.as_str())
                 .http_client(http)
                 .timeout(self.timeout)
                 .read_timeout(self.timeout)

@@ -130,7 +130,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let db = SettingsDatabase::open(root.path()).unwrap();
         let credentials = WindowsCredentials::new(root.path()).unwrap();
-        for (index, protocol, path) in [
+        for (index, protocol, case, path) in [
             ModelProtocol::OpenAi,
             ModelProtocol::Anthropic,
             ModelProtocol::Gemini,
@@ -139,14 +139,22 @@ mod tests {
         .into_iter()
         .enumerate()
         .flat_map(|(index, protocol)| {
-            ["/v1", "/custom/prefix/"]
-                .into_iter()
-                .map(move |path| (index, protocol.clone(), path))
+            [
+                "/",
+                "/v1",
+                "/custom/prefix/",
+                "/custom/prefix/v1/",
+                "/custom/v10",
+                "/custom/a%2Fb/v1",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(move |(case, path)| (index, protocol.clone(), case, path))
         }) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let mut profile = ModelProfile {
-                id: format!("profile-{index}-{}", path.len()),
+                id: format!("profile-{index}-{case}"),
                 name: "Test".into(),
                 protocol: protocol.clone(),
                 base_url: format!("{base}{path}"),
@@ -241,7 +249,7 @@ mod tests {
             let (head, body) = sent.split_once("\r\n\r\n").unwrap();
             let head = head.to_ascii_lowercase();
             let body: serde_json::Value = serde_json::from_str(body).unwrap();
-            let prefix = path.trim_end_matches('/');
+            let prefix = path.trim_end_matches('/').to_ascii_lowercase();
             match protocol {
                 ModelProtocol::OpenAi | ModelProtocol::OpenAiCompatible => {
                     assert!(
@@ -255,10 +263,14 @@ mod tests {
                     );
                 }
                 ModelProtocol::Anthropic => {
-                    assert!(
-                        head.starts_with(&format!("post {prefix}/v1/messages ")),
-                        "{head}"
-                    );
+                    let expected = match path {
+                        "/" | "/v1" => "/v1/messages",
+                        "/custom/prefix/" | "/custom/prefix/v1/" => "/custom/prefix/v1/messages",
+                        "/custom/v10" => "/custom/v10/v1/messages",
+                        "/custom/a%2Fb/v1" => "/custom/a%2fb/v1/messages",
+                        _ => unreachable!(),
+                    };
+                    assert!(head.starts_with(&format!("post {expected} ")), "{head}");
                     assert!(head.contains("authorization: bearer fixture-key"));
                     assert!(
                         head.lines()

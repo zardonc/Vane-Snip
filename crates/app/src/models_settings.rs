@@ -20,11 +20,34 @@ fn label(locale: Locale, zh: &'static str, en: &'static str) -> &'static str {
     if locale == Locale::Chinese { zh } else { en }
 }
 
+fn change_protocol(profile: &mut ModelProfile, protocol: ModelProtocol) {
+    if profile.protocol == protocol {
+        return;
+    }
+    profile.base_url = match protocol {
+        ModelProtocol::OpenAi => "https://api.openai.com/v1",
+        ModelProtocol::Anthropic => "https://api.anthropic.com",
+        ModelProtocol::Gemini => "https://generativelanguage.googleapis.com",
+        ModelProtocol::OpenAiCompatible => "",
+    }
+    .into();
+    profile.protocol = protocol;
+}
+
+fn cancel_probe(view: &mut Shell) {
+    if let Some(cancel) = view.model_probe_cancel.take() {
+        cancel.cancel();
+    }
+    view.model_probe_generation = view.model_probe_generation.wrapping_add(1);
+}
+
 fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
     WindowsCredentials::new(view.settings.database().directory())
 }
 
 fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    view.model_key_input
+        .update(cx, |input, cx| input.set_value("", window, cx));
     view.model_key_input =
         cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
 }
@@ -101,6 +124,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                 .on_click(move |_, window, cx| {
                                     let profile = profile.clone();
                                     let _ = edit.update(cx, |view, cx| {
+                                        cancel_probe(view);
                                         view.model_timeout_text =
                                             profile.timeout_seconds.to_string();
                                         view.model_temperature_text = profile
@@ -117,8 +141,12 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         .child(
                             Button::new(("model-delete", index))
                                 .label(label(locale, "删除", "Delete"))
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     let _ = delete.update(cx, |view, cx| {
+                                        if view.model_draft.as_ref().is_some_and(|p| p.id == id) {
+                                            cancel_probe(view);
+                                            reset_key_input(view, window, cx);
+                                        }
                                         let result = view
                                             .settings
                                             .database()
@@ -151,6 +179,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         )
         .on_click(move |_, window, cx| {
             let _ = weak.update(cx, |view, cx| {
+                cancel_probe(view);
                 let nonce = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -382,6 +411,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         },
                         move |value: gpui::SharedString, cx| {
                             let _ = set.update(cx, |view, cx| {
+                                cancel_probe(view);
+                                view.model_notice = None;
                                 if let Some(p) = &mut view.model_draft {
                                     match field {
                                         "name" => p.name = value.to_string(),
@@ -428,13 +459,16 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     },
                     move |value: gpui::SharedString, cx| {
                         let _ = set.update(cx, |view, cx| {
+                            cancel_probe(view);
+                            view.model_notice = None;
                             if let Some(p) = &mut view.model_draft {
-                                p.protocol = match value.as_str() {
+                                let protocol = match value.as_str() {
                                     "anthropic" => ModelProtocol::Anthropic,
                                     "gemini" => ModelProtocol::Gemini,
                                     "compatible" => ModelProtocol::OpenAiCompatible,
                                     _ => ModelProtocol::OpenAi,
                                 };
+                                change_protocol(p, protocol);
                             }
                             cx.notify();
                         });
@@ -463,6 +497,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     )
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |view, cx| {
+                            cancel_probe(view);
                             let key = zeroize::Zeroizing::new(
                                 view.model_key_input.read(cx).text().to_string(),
                             );
@@ -470,7 +505,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                 .model_draft
                                 .as_ref()
                                 .ok_or_else(|| "No profile".to_string())
-                                .and_then(|p| credentials(view)?.write(&p.id, key.as_bytes()));
+                                .and_then(|p| {
+                                    let saved = view.settings.database().model_profiles().map_err(|e| e.to_string())?
+                                        .into_iter().find(|saved| saved.id == p.id);
+                                    if !saved.as_ref().is_some_and(|saved| saved.protocol == p.protocol) {
+                                        return Err(label(locale, "请先保存当前协议的档案", "Save the profile with this protocol before updating its key").into());
+                                    }
+                                    credentials(view)?.write(&p.id, key.as_bytes())
+                                });
                             drop(key);
                             reset_key_input(view, window, cx);
                             view.model_notice = Some(result.err().unwrap_or_else(|| {
@@ -503,6 +545,26 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                     .model_draft
                                     .clone()
                                     .ok_or_else(|| "No profile".to_string())?;
+                                let saved = view
+                                    .settings
+                                    .database()
+                                    .model_profiles()
+                                    .map_err(|e| e.to_string())?
+                                    .into_iter()
+                                    .find(|saved| saved.id == profile.id);
+                                if saved
+                                    .as_ref()
+                                    .is_some_and(|saved| saved.protocol != profile.protocol)
+                                    && credentials(view)?.status(&profile.id)
+                                        != CredentialStatus::Missing
+                                {
+                                    return Err(label(
+                                        locale,
+                                        "更换协议前请先清除旧密钥",
+                                        "Clear the old key before changing protocol",
+                                    )
+                                    .into());
+                                }
                                 profile.timeout_seconds = view
                                     .model_timeout_text
                                     .parse()
@@ -539,8 +601,10 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         palette,
                         cx,
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let _ = clear.update(cx, |view, cx| {
+                            cancel_probe(view);
+                            reset_key_input(view, window, cx);
                             let result = view
                                 .model_draft
                                 .as_ref()
@@ -566,17 +630,21 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     pill(id, label(locale, zh, en), false, palette, cx).on_click(
                         move |_, _, cx| {
                             let _ = weak.update(cx, |view, cx| {
-                                if let Some(cancel) = view.model_probe_cancel.take() {
-                                    cancel.cancel();
-                                }
-                                view.model_probe_generation += 1;
+                                cancel_probe(view);
                                 let generation = view.model_probe_generation;
                                 let resolved = (|| {
-                                    let id = &view.model_draft.as_ref().ok_or("No profile")?.id;
+                                    let draft = view.model_draft.as_ref().ok_or("No profile")?;
+                                    let saved = view.settings.database().model_profiles().map_err(|_| "Profile unavailable")?
+                                        .into_iter().find(|p| p.id == draft.id).ok_or(label(locale, "请先保存档案", "Save the profile before testing"))?;
+                                    let timeout = view.model_timeout_text.parse::<u64>().ok();
+                                    let temperature = if view.model_temperature_text.trim().is_empty() { Some(None) } else { view.model_temperature_text.parse::<f32>().ok().map(Some) };
+                                    if &saved != draft || timeout != Some(saved.timeout_seconds) || temperature != Some(saved.temperature) || view.model_key_input.read(cx).text().bytes().next().is_some() {
+                                        return Err(label(locale, "请先保存档案并更新或清除输入的密钥", "Save the profile and update or clear the entered key before testing"));
+                                    }
                                     let store =
                                         credentials(view).map_err(|_| "Credentials unavailable")?;
                                     ModelService::new(view.settings.database(), &store)
-                                        .resolve_profile(id, None)
+                                        .resolve_profile(&draft.id, None)
                                         .map_err(|_| "Profile or credential unavailable")
                                 })();
                                 match resolved {
@@ -602,7 +670,9 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                                         view.model_notice = Some(match result {
                                                             Ok(result) => format!(
                                                                 "{} · {} ms · {}",
-                                                                if result.passed {
+                                                                if result.passed && vision {
+                                                                    label(locale, "视觉探测通过（并非能力保证）", "Vision check passed (not proof of capability)")
+                                                                } else if result.passed {
                                                                     "OK"
                                                                 } else {
                                                                     label(
@@ -752,5 +822,183 @@ mod tests {
                 .windows("fixture-key".len())
                 .any(|v| v == b"fixture-key")
         );
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                change_protocol(view.model_draft.as_mut().unwrap(), ModelProtocol::Anthropic);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let save = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Save profile"))
+                .unwrap()
+        });
+        cx.simulate_click(save.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .model_notice
+                .as_deref()
+                .unwrap()
+                .contains("Clear the old key")
+        }));
+        assert_eq!(
+            SettingsDatabase::open(root.path())
+                .unwrap()
+                .model_profiles()
+                .unwrap()[0]
+                .protocol,
+            ModelProtocol::OpenAi
+        );
+        assert_eq!(store.status(&profiles[0].id), CredentialStatus::Configured);
+        let edit = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Edit"))
+                .unwrap()
+        });
+        cx.simulate_click(edit.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let model = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|element| element.path().contains(&"model-field-model".into()))
+                .max_by_key(|element| element.path().len())
+                .unwrap()
+        });
+        cx.simulate_click(model.bounds().center(), Modifiers::default());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("unsaved-model");
+        cx.run_until_parked();
+        let test = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Test text"))
+                .unwrap()
+        });
+        cx.simulate_click(test.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .model_notice
+                .as_deref()
+                .unwrap()
+                .contains("Save the profile")
+        }));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("API key"))
+                .unwrap()
+        });
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("unsaved-secret");
+        cx.run_until_parked();
+        let token = tokio_util::sync::CancellationToken::new();
+        let retained = cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.model_probe_cancel = Some(token.clone());
+                (view.model_probe_generation, view.model_key_input.clone())
+            })
+        });
+        let add = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Add model"))
+                .unwrap()
+        });
+        cx.simulate_click(add.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(token.is_cancelled());
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > retained.0));
+        assert!(cx.update(|_, cx| retained.1.read(cx).value().is_empty()));
+        let edit = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Edit"))
+                .unwrap()
+        });
+        cx.simulate_click(edit.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("API key"))
+                .unwrap()
+        });
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("unsaved-secret");
+        cx.run_until_parked();
+        let test = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Test text"))
+                .unwrap()
+        });
+        cx.simulate_click(test.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .model_notice
+                .as_deref()
+                .unwrap()
+                .contains("update or clear")
+        }));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+
+        let token = tokio_util::sync::CancellationToken::new();
+        let retained = cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.model_probe_cancel = Some(token.clone());
+                (view.model_probe_generation, view.model_key_input.clone())
+            })
+        });
+        let delete = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Delete"))
+                .unwrap()
+        });
+        cx.simulate_click(delete.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(token.is_cancelled());
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > retained.0));
+        assert!(cx.update(|_, cx| retained.1.read(cx).value().is_empty()));
+        assert!(cx.update(|_, cx| view.read(cx).model_draft.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod protocol_regression_tests {
+    use super::*;
+
+    #[test]
+    fn changing_protocol_never_reuses_a_previous_endpoint() {
+        let mut profile = ModelProfile {
+            id: "test".into(),
+            name: "Test".into(),
+            protocol: ModelProtocol::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            default_model: "model".into(),
+            timeout_seconds: 30,
+            temperature: None,
+        };
+        change_protocol(&mut profile, ModelProtocol::Anthropic);
+        assert_eq!(profile.base_url, "https://api.anthropic.com");
+        profile.base_url = "https://custom.example/v1".into();
+        change_protocol(&mut profile, ModelProtocol::Gemini);
+        assert_eq!(
+            profile.base_url,
+            "https://generativelanguage.googleapis.com"
+        );
+        change_protocol(&mut profile, ModelProtocol::OpenAiCompatible);
+        assert!(profile.base_url.is_empty());
     }
 }

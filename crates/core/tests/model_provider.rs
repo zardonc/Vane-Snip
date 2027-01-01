@@ -186,7 +186,32 @@ async fn vision_probe_sends_fixture_and_checks_the_model_answer() {
                 }
             }
         }
-        let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let end = request.windows(4).position(|x| x == b"\r\n\r\n").unwrap() + 4;
+        let sent: serde_json::Value = serde_json::from_slice(&request[end..]).unwrap();
+        let data = sent
+            .pointer("/contents/0/parts/2/inline_data/data")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_luma8();
+        let letter = |x| {
+            if image.get_pixel(x, 5).0[0] == 0 {
+                'K'
+            } else {
+                'O'
+            }
+        };
+        let answer = format!("OK {}{}", letter(15), letter(34));
+        assert_ne!(
+            answer, "OK OK",
+            "the challenge must differ from the fixed fixture"
+        );
+        let body = format!(
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"{answer}\"}}]}},\"finishReason\":\"STOP\"}}]}}\n\n"
+        );
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         request
     });
@@ -206,6 +231,7 @@ async fn vision_probe_sends_fixture_and_checks_the_model_answer() {
     let png = base64::engine::general_purpose::STANDARD
         .decode(data)
         .unwrap();
+    assert_eq!(png, probe::vision_test_png().unwrap());
     let image = image::load_from_memory(&png).unwrap();
     assert_eq!((image.width(), image.height()), (64, 32));
 }

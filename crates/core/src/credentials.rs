@@ -121,6 +121,32 @@ impl WindowsCredentials {
         {
             return Err("Invalid credentials file".into());
         }
+        let mut damaged_content = Vec::new();
+        input
+            .take(65537)
+            .read_to_end(&mut damaged_content)
+            .map_err(|_| "Could not preserve credentials")?;
+        if damaged_content.len() > 65536 {
+            return Err("Invalid credentials file".into());
+        }
+        for entry in self
+            .0
+            .entries()
+            .map_err(|_| "Could not inspect credential backups")?
+        {
+            let entry = entry.map_err(|_| "Could not inspect credential backups")?;
+            let name = entry.file_name();
+            if !name.to_string_lossy().starts_with(".credentials-corrupt-") {
+                continue;
+            }
+            let Ok(existing) = self.0.open_with(&name, &input_options) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if existing.take(65537).read_to_end(&mut bytes).is_ok() && bytes == damaged_content {
+                return Ok((slots, true));
+            }
+        }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| "Could not preserve credentials")?
@@ -140,15 +166,12 @@ impl WindowsCredentials {
                     error.raw_os_error()
                 )
             })?;
-        let copied = std::io::copy(&mut input.take(65537), &mut output).map_err(|error| {
+        output.write_all(&damaged_content).map_err(|error| {
             format!(
                 "Could not preserve credentials (OS code {:?})",
                 error.raw_os_error()
             )
         })?;
-        if copied > 65536 {
-            return Err("Invalid credentials file".into());
-        }
         output.sync_all().map_err(|error| {
             format!(
                 "Could not preserve credentials (OS code {:?})",
@@ -220,8 +243,15 @@ impl WindowsCredentials {
     pub fn read(&self, slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         valid_slot(slot)?;
         let _lock = lock(&self.0)?;
-        let slots = self.load()?;
-        slots
+        let slots = match self.load() {
+            Ok(slots) => slots,
+            Err(error) if error == "Corrupt credentials file" => {
+                self.load_for_update()?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        let result = slots
             .get(slot)
             .map(|encoded| {
                 let encrypted = STANDARD
@@ -229,7 +259,11 @@ impl WindowsCredentials {
                     .map_err(|_| "Unreadable credential")?;
                 Ok(Zeroizing::new(unprotect(&encrypted, slot)?))
             })
-            .transpose()
+            .transpose();
+        if result.is_err() {
+            self.load_for_update()?;
+        }
+        result
     }
 
     pub fn write(&self, slot: &str, secret: &[u8]) -> Result<(), String> {

@@ -53,6 +53,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             "{} · {} · {}",
             profile.default_model, profile.base_url, credential_label
         );
+        let local = vane_core::llm::openai_compatible::is_loopback_base_url(&profile.base_url);
         let weak = cx.weak_entity();
         entries.push(SettingItem::render(move |_, _, _cx| {
             let edit = weak.clone();
@@ -65,6 +66,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .items_center()
                 .justify_between()
                 .gap_2()
+                .p_3()
+                .rounded_xl()
+                .bg(rgb(palette.canvas))
+                .border_1()
+                .border_color(rgb(palette.border))
                 .child(
                     div()
                         .flex()
@@ -76,6 +82,19 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     div()
                         .flex()
                         .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .rounded_full()
+                                .px_2()
+                                .bg(rgb(palette.peach))
+                                .text_color(rgb(palette.peach_ink))
+                                .child(if local {
+                                    label(locale, "DPAPI 加密 · 本机", "DPAPI encrypted · Local")
+                                } else {
+                                    label(locale, "DPAPI 加密 · 远程", "DPAPI encrypted · Remote")
+                                }),
+                        )
                         .child(
                             Button::new(("model-edit", index))
                                 .label(label(locale, "编辑", "Edit"))
@@ -296,11 +315,17 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     groups.push(
         SettingGroup::new()
             .title(label(locale, "任务路由", "Task routing"))
+            .bg(rgb(palette.surface))
+            .rounded_xl()
+            .p_4()
             .items(routes),
     );
     groups.push(
         SettingGroup::new()
             .title(label(locale, "模型档案", "Model profiles"))
+            .bg(rgb(palette.surface))
+            .rounded_xl()
+            .p_4()
             .items(entries),
     );
     if view.model_draft.is_some() {
@@ -311,8 +336,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         fields.push(SettingItem::render(move |_, _, _| {
             div().child(
                 div()
-                    .bg(rgb(0xffede0))
-                    .text_color(rgb(0xb43414))
+                    .bg(rgb(palette.peach))
+                    .text_color(rgb(palette.peach_ink))
                     .rounded_md()
                     .px_2()
                     .child(if local {
@@ -438,7 +463,9 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     )
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |view, cx| {
-                            let key = view.model_key_input.read(cx).value();
+                            let key = zeroize::Zeroizing::new(
+                                view.model_key_input.read(cx).text().to_string(),
+                            );
                             let result = view
                                 .model_draft
                                 .as_ref()

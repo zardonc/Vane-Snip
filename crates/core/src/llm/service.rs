@@ -5,7 +5,7 @@ use super::{
     openai_compatible::{OpenAiCompatibleProvider, is_loopback_base_url},
 };
 use crate::{
-    config::{ModelProtocol, SettingsDatabase},
+    config::{ModelProfile, ModelProtocol, SettingsDatabase},
     credentials::WindowsCredentials,
 };
 
@@ -54,6 +54,15 @@ impl<'a> ModelService<'a> {
         profile_id: &str,
         model_override: Option<&str>,
     ) -> Result<ResolvedModel, LlmError> {
+        self.resolve_with_factory(profile_id, model_override, Self::provider)
+    }
+
+    fn resolve_with_factory(
+        &self,
+        profile_id: &str,
+        model_override: Option<&str>,
+        make_provider: impl FnOnce(&ModelProfile, String) -> Box<dyn LlmProvider>,
+    ) -> Result<ResolvedModel, LlmError> {
         let profile = self
             .database
             .model_profiles()
@@ -77,21 +86,8 @@ impl<'a> ModelService<'a> {
                 .to_owned(),
             None => String::new(),
         };
-        let timeout = std::time::Duration::from_secs(profile.timeout_seconds);
-        let provider: Box<dyn LlmProvider> = match profile.protocol {
-            ModelProtocol::OpenAi => Box::new(
-                OpenAiCompatibleProvider::official(profile.base_url, key).with_timeout(timeout),
-            ),
-            ModelProtocol::OpenAiCompatible => {
-                Box::new(OpenAiCompatibleProvider::new(profile.base_url, key).with_timeout(timeout))
-            }
-            ModelProtocol::Anthropic => {
-                Box::new(AnthropicProvider::new(profile.base_url, key).with_timeout(timeout))
-            }
-            ModelProtocol::Gemini => {
-                Box::new(GeminiProvider::new(profile.base_url, key).with_timeout(timeout))
-            }
-        };
+        drop(secret);
+        let provider = make_provider(&profile, key);
         Ok(ResolvedModel {
             model: model_override
                 .map(str::to_owned)
@@ -99,5 +95,145 @@ impl<'a> ModelService<'a> {
             temperature: profile.temperature,
             provider,
         })
+    }
+
+    fn provider(profile: &ModelProfile, key: String) -> Box<dyn LlmProvider> {
+        let timeout = std::time::Duration::from_secs(profile.timeout_seconds);
+        match profile.protocol {
+            ModelProtocol::OpenAi => Box::new(
+                OpenAiCompatibleProvider::official(profile.base_url.clone(), key)
+                    .with_timeout(timeout),
+            ),
+            ModelProtocol::OpenAiCompatible => Box::new(
+                OpenAiCompatibleProvider::new(profile.base_url.clone(), key).with_timeout(timeout),
+            ),
+            ModelProtocol::Anthropic => Box::new(
+                AnthropicProvider::new(profile.base_url.clone(), key).with_timeout(timeout),
+            ),
+            ModelProtocol::Gemini => {
+                Box::new(GeminiProvider::new(profile.base_url.clone(), key).with_timeout(timeout))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        CancellationToken, LlmContentPart, LlmMessage, LlmRequest, LlmResponseFormat,
+    };
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn saved_profiles_and_dpapi_credentials_drive_all_four_wire_adapters() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SettingsDatabase::open(root.path()).unwrap();
+        let credentials = WindowsCredentials::new(root.path()).unwrap();
+        for (index, protocol) in [
+            ModelProtocol::OpenAi,
+            ModelProtocol::Anthropic,
+            ModelProtocol::Gemini,
+            ModelProtocol::OpenAiCompatible,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let mut profile = ModelProfile {
+                id: format!("profile-{index}"),
+                name: "Test".into(),
+                protocol: protocol.clone(),
+                base_url: base.clone(),
+                default_model: "model".into(),
+                timeout_seconds: 10,
+                temperature: None,
+            };
+            if protocol != ModelProtocol::OpenAiCompatible {
+                assert!(db.save_model_profile(&profile).is_err());
+                profile.base_url = "https://example.com/v1".into();
+            }
+            db.save_model_profile(&profile).unwrap();
+            let service = ModelService::new(&db, &credentials);
+            if protocol != ModelProtocol::OpenAiCompatible {
+                assert!(matches!(
+                    service.resolve_profile(&profile.id, None),
+                    Err(LlmError::CredentialMissing)
+                ));
+                credentials.write(&profile.id, b"fixture-key").unwrap();
+            }
+            let resolved = service
+                .resolve_with_factory(&profile.id, None, |saved, key| {
+                    let mut transport = saved.clone();
+                    transport.base_url = base;
+                    ModelService::provider(&transport, key)
+                })
+                .unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert_ne!(n, 0);
+                    request.extend_from_slice(&buf[..n]);
+                    if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&request[..end]);
+                        let length: usize = head
+                            .lines()
+                            .find_map(|s| {
+                                s.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .and_then(|s| s.parse().ok())
+                            })
+                            .unwrap();
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let frame = match index {
+                    1 => {
+                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    }
+                    2 => {
+                        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+                    }
+                    _ => {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
+                    }
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frame}", frame.len()).as_bytes()).await.unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let request = LlmRequest {
+                model: resolved.model,
+                messages: vec![LlmMessage::user_parts(vec![
+                    LlmContentPart::Text("read".into()),
+                    LlmContentPart::ImageDataUrl {
+                        url: "data:image/png;base64,YWJj".into(),
+                        detail: None,
+                    },
+                ])],
+                temperature: None,
+                max_tokens: Some(32),
+                stream: true,
+                response_format: LlmResponseFormat::Text,
+            };
+            let result = resolved
+                .provider
+                .complete(request, CancellationToken::new(), &mut |_| {})
+                .await
+                .unwrap();
+            assert_eq!(result.text, "hello");
+            let sent = server.await.unwrap().to_ascii_lowercase();
+            assert!(sent.contains("ywjj"));
+            if index == 3 {
+                assert!(!sent.contains("authorization:"));
+            } else {
+                assert!(sent.contains("fixture-key"));
+            }
+        }
     }
 }

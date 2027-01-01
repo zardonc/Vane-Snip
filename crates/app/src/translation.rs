@@ -28,8 +28,13 @@ use vane_core::{
 pub struct TranslationDirectory(pub PathBuf);
 impl Global for TranslationDirectory {}
 #[derive(Default)]
-struct TranslationWindows(Rc<RefCell<TranslationWindowList>>);
-type TranslationWindowList = Vec<(AnyWindowHandle, WeakEntity<TranslationView>)>;
+struct TranslationRegistry {
+    windows: Vec<(AnyWindowHandle, WeakEntity<TranslationView>)>,
+    opening: bool,
+    waiting: Option<(Option<Raster>, Rc<Background>, Locale)>,
+}
+#[derive(Default)]
+struct TranslationWindows(Rc<RefCell<TranslationRegistry>>);
 impl Global for TranslationWindows {}
 
 type Choices = SearchableVec<&'static str>;
@@ -165,6 +170,9 @@ impl TranslationView {
             _ => TranslationChannel::Google,
         };
         self.output_text.clear();
+        if image.is_some() {
+            self.source.update(cx, |v, cx| v.set_value("", window, cx));
+        }
         self.output.update(cx, |v, cx| v.set_value("", window, cx));
         self.status = None;
         let directory = self.directory.clone();
@@ -195,7 +203,7 @@ impl TranslationView {
                     if let Some(image) = image {
                         if vision {
                             service
-                                .translate_image(image, &request.target, cancel, &mut |text| {
+                                .translate_image(image, &request, cancel, &mut |text| {
                                     let _ = send.try_send(Event::Delta(text.into()));
                                 })
                                 .await
@@ -366,9 +374,11 @@ pub(crate) fn open(
     let registry = cx.global::<TranslationWindows>().0.clone();
     let live = cx.windows();
     let reusable = {
-        let mut windows = registry.borrow_mut();
-        windows.retain(|(handle, weak)| live.contains(handle) && weak.upgrade().is_some());
-        windows.iter().rev().find_map(|(handle, weak)| {
+        let mut state = registry.borrow_mut();
+        state
+            .windows
+            .retain(|(handle, weak)| live.contains(handle) && weak.upgrade().is_some());
+        state.windows.iter().rev().find_map(|(handle, weak)| {
             let view = weak.upgrade()?;
             (!view.read(cx).pinned).then_some((*handle, view))
         })
@@ -386,7 +396,16 @@ pub(crate) fn open(
         });
         return Task::ready(result.map(|_| ()));
     }
+    {
+        let mut state = registry.borrow_mut();
+        if state.opening {
+            state.waiting = Some((image, background, locale));
+            return Task::ready(Ok(()));
+        }
+        state.opening = true;
+    }
     let Some(directory) = cx.try_global::<TranslationDirectory>().map(|v| v.0.clone()) else {
+        registry.borrow_mut().opening = false;
         return Task::ready(Err(anyhow::anyhow!(
             "Translation configuration is unavailable"
         )));
@@ -408,9 +427,30 @@ pub(crate) fn open(
             })
         },
     );
-    cx.spawn(async move |_| {
-        let (handle, view) = pending.await?;
-        registry.borrow_mut().push((handle, view.downgrade()));
+    cx.spawn(async move |cx| {
+        let result = pending.await;
+        let waiting = {
+            let mut state = registry.borrow_mut();
+            state.opening = false;
+            state.waiting.take()
+        };
+        let (handle, view) = result?;
+        registry
+            .borrow_mut()
+            .windows
+            .push((handle, view.downgrade()));
+        if let Some((image, background, locale)) = waiting {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.locale = locale;
+                    view.background = background;
+                    if let Some(image) = image {
+                        view.run(Some(image), window, cx);
+                    }
+                });
+                window.activate_window();
+            })?;
+        }
         Ok(())
     })
 }

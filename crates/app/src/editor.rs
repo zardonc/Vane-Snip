@@ -754,7 +754,7 @@ impl Editor {
         if self.busy {
             return;
         }
-        let request = if matches!(action, ExportAction::Recognize(_) | ExportAction::Translate) {
+        let request = if matches!(action, ExportAction::Recognize(_)) {
             Some(crate::recognition::begin_input(cx))
         } else {
             None

@@ -646,9 +646,28 @@ async fn vision_translation_sends_the_image_and_streams_the_answer() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut bytes = [0; 16384];
-        let n = socket.read(&mut bytes).await.unwrap();
-        assert!(String::from_utf8_lossy(&bytes[..n]).contains("data:image/png;base64,"));
+        let mut request = Vec::new();
+        loop {
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            assert_ne!(n, 0);
+            request.extend_from_slice(&bytes[..n]);
+            if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&request[..end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                if request.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        assert!(String::from_utf8_lossy(&request).contains("data:image/png;base64,"));
         let body =
             "data: {\"choices\":[{\"delta\":{\"content\":\"Bonjour\"}}]}\n\ndata: [DONE]\n\n";
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
@@ -666,7 +685,9 @@ async fn vision_translation_sends_the_image_and_streams_the_answer() {
         None,
         vane_core::translation::ImageTranslationRequest {
             image,
+            source: "auto".into(),
             target: "fr".into(),
+            alternate_target: "en".into(),
         },
         Duration::from_secs(3),
         CancellationToken::new(),

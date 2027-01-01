@@ -24,6 +24,11 @@ fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
     WindowsCredentials::new(view.settings.database().directory())
 }
 
+fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    view.model_key_input =
+        cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
+}
+
 pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> SettingPage {
     let locale = view.locale();
     let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
@@ -85,9 +90,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                             .unwrap_or_default();
                                         view.model_draft = Some(profile);
                                         view.model_notice = None;
-                                        view.model_key_input.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
+                                        reset_key_input(view, window, cx);
                                         cx.notify();
                                     });
                                 }),
@@ -144,8 +147,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 });
                 view.model_timeout_text = "30".into();
                 view.model_temperature_text.clear();
-                view.model_key_input
-                    .update(cx, |input, cx| input.set_value("", window, cx));
+                reset_key_input(view, window, cx);
                 view.model_notice = None;
                 cx.notify();
             });
@@ -442,8 +444,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                 .as_ref()
                                 .ok_or_else(|| "No profile".to_string())
                                 .and_then(|p| credentials(view)?.write(&p.id, key.as_bytes()));
-                            view.model_key_input
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            drop(key);
+                            reset_key_input(view, window, cx);
                             view.model_notice = Some(result.err().unwrap_or_else(|| {
                                 label(locale, "密钥已更新", "Key updated").into()
                             }));
@@ -647,7 +649,7 @@ mod tests {
             tray,
             events,
         };
-        let (_, cx) = cx.add_window_view(move |window, cx| Shell::new(services, window, cx));
+        let (view, cx) = cx.add_window_view(move |window, cx| Shell::new(services, window, cx));
         cx.simulate_resize(gpui::size(px(1200.), px(1800.)));
         cx.run_until_parked();
         let page = cx.update(|window, _| {
@@ -714,6 +716,7 @@ mod tests {
         });
         cx.simulate_click(update.bounds().center(), Modifiers::default());
         cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
         let store = WindowsCredentials::new(root.path()).unwrap();
         assert_eq!(store.status(&profiles[0].id), CredentialStatus::Configured);
         assert!(

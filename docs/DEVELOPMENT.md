@@ -27,6 +27,9 @@ fails closed. An OR expression may use an explicitly permitted license branch.
 The Windows GPUI graph includes `option-ext` under MPL-2.0. Its source remains
 unmodified; retain its license and source availability notices when packaging.
 The guard permits this file-level license, and rejects GPL-family requirements.
+The guard also permits the exact `Apache-2.0 WITH LLVM-exception` expression
+used by `winx`, a Windows dependency of the capability-based credential store;
+retain its license and exception notices when packaging.
 
 The domain package owns appearance, localization, image geometry and workflow
 policies. The application owns GPUI views and Windows adapters. OCR, AI,

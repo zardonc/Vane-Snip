@@ -163,13 +163,16 @@ mod tests {
                 ));
                 credentials.write(&profile.id, b"fixture-key").unwrap();
             }
-            let resolved = service
-                .resolve_with_factory(&profile.id, None, |saved, key| {
+            let resolved = if protocol == ModelProtocol::OpenAiCompatible {
+                service.resolve_profile(&profile.id, None)
+            } else {
+                service.resolve_with_factory(&profile.id, None, |saved, key| {
                     let mut transport = saved.clone();
                     transport.base_url = base;
                     ModelService::provider(&transport, key)
                 })
-                .unwrap();
+            }
+            .unwrap();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
@@ -227,12 +230,46 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(result.text, "hello");
-            let sent = server.await.unwrap().to_ascii_lowercase();
-            assert!(sent.contains("ywjj"));
+            let sent = server.await.unwrap();
+            let (head, body) = sent.split_once("\r\n\r\n").unwrap();
+            let head = head.to_ascii_lowercase();
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            match protocol {
+                ModelProtocol::OpenAi | ModelProtocol::OpenAiCompatible => {
+                    assert!(head.starts_with("post /chat/completions "));
+                    assert_eq!(
+                        body.pointer("/messages/0/content/1/image_url/url")
+                            .and_then(|v| v.as_str()),
+                        Some("data:image/png;base64,YWJj")
+                    );
+                }
+                ModelProtocol::Anthropic => {
+                    assert!(head.starts_with("post /v1/messages "));
+                    assert!(head.contains("authorization: bearer fixture-key"));
+                    assert_eq!(
+                        body.pointer("/messages/0/content/1/source/data")
+                            .and_then(|v| v.as_str()),
+                        Some("YWJj")
+                    );
+                }
+                ModelProtocol::Gemini => {
+                    assert!(
+                        head.starts_with(
+                            "post /v1beta/models/model:streamgeneratecontent?alt=sse "
+                        )
+                    );
+                    assert!(head.contains("x-goog-api-key: fixture-key"));
+                    assert_eq!(
+                        body.pointer("/contents/0/parts/1/inline_data/data")
+                            .and_then(|v| v.as_str()),
+                        Some("YWJj")
+                    );
+                }
+            }
             if index == 3 {
-                assert!(!sent.contains("authorization:"));
-            } else {
-                assert!(sent.contains("fixture-key"));
+                assert!(!head.contains("authorization:"));
+            } else if index == 0 {
+                assert!(head.contains("authorization: bearer fixture-key"));
             }
         }
     }

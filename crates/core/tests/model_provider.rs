@@ -197,11 +197,24 @@ async fn vision_probe_sends_fixture_and_checks_the_model_answer() {
             .decode(data)
             .unwrap();
         let image = image::load_from_memory(&png).unwrap().to_luma8();
-        let letter = |x| {
-            if image.get_pixel(x, 5).0[0] == 0 {
-                'K'
-            } else {
-                'O'
+        let letter = |x: u32| {
+            let rows: Vec<u8> = (0..7)
+                .map(|y| {
+                    (0..5).fold(0, |bits, col| {
+                        (bits << 1) | u8::from(image.get_pixel(x + col * 3, 5 + y * 3).0[0] == 0)
+                    })
+                })
+                .collect();
+            match rows.as_slice() {
+                [14, 17, 17, 17, 17, 17, 14] => 'O',
+                [17, 18, 20, 24, 20, 18, 17] => 'K',
+                [14, 17, 17, 31, 17, 17, 17] => 'A',
+                [30, 17, 17, 30, 17, 17, 30] => 'B',
+                [15, 16, 16, 16, 16, 16, 15] => 'C',
+                [30, 17, 17, 17, 17, 17, 30] => 'D',
+                [31, 16, 16, 30, 16, 16, 31] => 'E',
+                [31, 16, 16, 30, 16, 16, 16] => 'F',
+                _ => panic!("unknown glyph"),
             }
         };
         let answer = format!("OK {}{}", letter(15), letter(34));

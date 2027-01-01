@@ -8119,6 +8119,7 @@ dependencies = [
  "cap-primitives",
  "cap-std",
  "cosmic-text",
+ "getrandom 0.4.4",
  "image",
  "qrcode",
  "reqwest 0.13.6",

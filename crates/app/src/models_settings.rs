@@ -45,11 +45,27 @@ fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
     WindowsCredentials::new(view.settings.database().directory())
 }
 
+pub(crate) fn key_input(
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> gpui::Entity<gpui_kit::component::input::InputState> {
+    use gpui_kit::component::input::{InputEvent, InputState};
+    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+    cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
+        if input == view.model_key_input && matches!(event, InputEvent::Change) {
+            cancel_probe(view);
+            view.model_notice = None;
+            cx.notify();
+        }
+    })
+    .detach();
+    input
+}
+
 fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     view.model_key_input
         .update(cx, |input, cx| input.set_value("", window, cx));
-    view.model_key_input =
-        cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
+    view.model_key_input = key_input(window, cx);
 }
 
 pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> SettingPage {
@@ -898,8 +914,23 @@ mod tests {
                 .unwrap()
         });
         cx.simulate_click(key.bounds().center(), Modifiers::default());
+        let pending = tokio_util::sync::CancellationToken::new();
+        let generation = cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.model_probe_cancel = Some(pending.clone());
+                view.model_notice = Some("Testing…".into());
+                view.model_probe_generation
+            })
+        });
         cx.simulate_input("unsaved-secret");
         cx.run_until_parked();
+        assert!(pending.is_cancelled());
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > generation));
+        assert!(cx.update(|_, cx| view.read(cx).model_notice.is_none()));
+        cx.update(|_, cx| view.update(cx, |view, _| view.model_notice = Some("OK".into())));
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_notice.is_none()));
         let token = tokio_util::sync::CancellationToken::new();
         let retained = cx.update(|_, cx| {
             view.update(cx, |view, _| {

@@ -130,7 +130,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let db = SettingsDatabase::open(root.path()).unwrap();
         let credentials = WindowsCredentials::new(root.path()).unwrap();
-        for (index, protocol) in [
+        for (index, protocol, path) in [
             ModelProtocol::OpenAi,
             ModelProtocol::Anthropic,
             ModelProtocol::Gemini,
@@ -138,21 +138,25 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        {
+        .flat_map(|(index, protocol)| {
+            ["/v1", "/custom/prefix/"]
+                .into_iter()
+                .map(move |path| (index, protocol.clone(), path))
+        }) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let mut profile = ModelProfile {
-                id: format!("profile-{index}"),
+                id: format!("profile-{index}-{}", path.len()),
                 name: "Test".into(),
                 protocol: protocol.clone(),
-                base_url: base.clone(),
+                base_url: format!("{base}{path}"),
                 default_model: "model".into(),
                 timeout_seconds: 10,
                 temperature: None,
             };
             if protocol != ModelProtocol::OpenAiCompatible {
                 assert!(db.save_model_profile(&profile).is_err());
-                profile.base_url = "https://example.com/v1".into();
+                profile.base_url = format!("https://example.com{path}");
             }
             db.save_model_profile(&profile).unwrap();
             let service = ModelService::new(&db, &credentials);
@@ -168,7 +172,10 @@ mod tests {
             } else {
                 service.resolve_with_factory(&profile.id, None, |saved, key| {
                     let mut transport = saved.clone();
-                    transport.base_url = base;
+                    // Swap only the origin for the fixture, retaining the persisted path.
+                    let saved_url = reqwest::Url::parse(&saved.base_url).unwrap();
+                    assert_eq!(saved_url.path(), path);
+                    transport.base_url = format!("{base}{}", saved_url.path());
                     ModelService::provider(&transport, key)
                 })
             }
@@ -234,9 +241,13 @@ mod tests {
             let (head, body) = sent.split_once("\r\n\r\n").unwrap();
             let head = head.to_ascii_lowercase();
             let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            let prefix = path.trim_end_matches('/');
             match protocol {
                 ModelProtocol::OpenAi | ModelProtocol::OpenAiCompatible => {
-                    assert!(head.starts_with("post /chat/completions "));
+                    assert!(
+                        head.starts_with(&format!("post {prefix}/chat/completions ")),
+                        "{head}"
+                    );
                     assert_eq!(
                         body.pointer("/messages/0/content/1/image_url/url")
                             .and_then(|v| v.as_str()),
@@ -244,8 +255,16 @@ mod tests {
                     );
                 }
                 ModelProtocol::Anthropic => {
-                    assert!(head.starts_with("post /v1/messages "));
+                    assert!(
+                        head.starts_with(&format!("post {prefix}/v1/messages ")),
+                        "{head}"
+                    );
                     assert!(head.contains("authorization: bearer fixture-key"));
+                    assert!(
+                        head.lines()
+                            .any(|line| line == "anthropic-version: 2026-10-21"),
+                        "{head}"
+                    );
                     assert_eq!(
                         body.pointer("/messages/0/content/1/source/data")
                             .and_then(|v| v.as_str()),
@@ -254,9 +273,10 @@ mod tests {
                 }
                 ModelProtocol::Gemini => {
                     assert!(
-                        head.starts_with(
-                            "post /v1beta/models/model:streamgeneratecontent?alt=sse "
-                        )
+                        head.starts_with(&format!(
+                            "post {prefix}/v1beta/models/model:streamgeneratecontent?alt=sse "
+                        )),
+                        "{head}"
                     );
                     assert!(head.contains("x-goog-api-key: fixture-key"));
                     assert_eq!(

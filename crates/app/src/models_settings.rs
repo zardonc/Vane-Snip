@@ -39,6 +39,7 @@ fn cancel_probe(view: &mut Shell) {
         cancel.cancel();
     }
     view.model_probe_generation = view.model_probe_generation.wrapping_add(1);
+    view.model_probe_notice = None;
 }
 
 fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
@@ -54,7 +55,6 @@ pub(crate) fn key_input(
     cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
         if input == view.model_key_input && matches!(event, InputEvent::Change) {
             cancel_probe(view);
-            view.model_notice = None;
             cx.notify();
         }
     })
@@ -647,6 +647,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         move |_, _, cx| {
                             let _ = weak.update(cx, |view, cx| {
                                 cancel_probe(view);
+                                view.model_notice = None;
                                 let generation = view.model_probe_generation;
                                 let resolved = (|| {
                                     let draft = view.model_draft.as_ref().ok_or("No profile")?;
@@ -676,14 +677,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                             )
                                             .await
                                         });
-                                        view.model_notice =
+                                        view.model_probe_notice =
                                             Some(label(locale, "测试中…", "Testing…").into());
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(result) = rx.recv().await {
                                                 let _ = this.update(cx, |view, cx| {
                                                     if view.model_probe_generation == generation {
                                                         view.model_probe_cancel = None;
-                                                        view.model_notice = Some(match result {
+                                                        view.model_probe_notice = Some(match result {
                                                             Ok(result) => format!(
                                                                 "{} · {} ms · {}",
                                                                 if result.passed && vision {
@@ -725,7 +726,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .items(fields),
         );
     }
-    if let Some(notice) = view.model_notice.clone() {
+    if let Some(notice) = view
+        .model_notice
+        .clone()
+        .or_else(|| view.model_probe_notice.clone())
+    {
         groups.push(
             SettingGroup::new().item(SettingItem::render(move |_, _, _| {
                 div().child(notice.clone())
@@ -918,7 +923,8 @@ mod tests {
         let generation = cx.update(|_, cx| {
             view.update(cx, |view, _| {
                 view.model_probe_cancel = Some(pending.clone());
-                view.model_notice = Some("Testing…".into());
+                view.model_notice = None;
+                view.model_probe_notice = Some("Testing…".into());
                 view.model_probe_generation
             })
         });
@@ -926,11 +932,23 @@ mod tests {
         cx.run_until_parked();
         assert!(pending.is_cancelled());
         assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > generation));
-        assert!(cx.update(|_, cx| view.read(cx).model_notice.is_none()));
-        cx.update(|_, cx| view.update(cx, |view, _| view.model_notice = Some("OK".into())));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.model_notice = Some("Profile saved".into())
+            })
+        });
         cx.simulate_input("x");
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_notice.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_notice.clone())
+                .as_deref(),
+            Some("Profile saved")
+        );
+        cx.update(|_, cx| view.update(cx, |view, _| view.model_probe_notice = Some("OK".into())));
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
         let token = tokio_util::sync::CancellationToken::new();
         let retained = cx.update(|_, cx| {
             view.update(cx, |view, _| {

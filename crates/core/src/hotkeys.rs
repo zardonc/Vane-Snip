@@ -121,7 +121,7 @@ pub enum ShortcutAction {
     Cancel,
 }
 impl ShortcutAction {
-    pub const GLOBAL: [Self; 5] = [
+    pub const GLOBAL: [Self; 6] = [
         Self::Region,
         Self::Fullscreen,
         Self::Window,

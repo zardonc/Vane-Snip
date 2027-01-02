@@ -735,7 +735,7 @@ impl ResultWindow {
                     if skip_qr {
                         vane_core::recognition::run_auto_classify(
                             &raster,
-                            Arc::new(WindowsOcr),
+                            crate::windows_ocr::active_text_engine(),
                             auto_model,
                             cancel.clone(),
                             &mut |chunk| {
@@ -746,7 +746,7 @@ impl ResultWindow {
                     } else {
                         vane_core::recognition::run_auto(
                             &raster,
-                            Arc::new(WindowsOcr),
+                            crate::windows_ocr::active_text_engine(),
                             auto_model,
                             cancel.clone(),
                             &mut |chunk| {

@@ -370,7 +370,10 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     .items_center()
                     .gap_2()
                     .child(status)
-                    .child(Input::new(&deepl_input).aria_label("DeepL API key"))
+                    .child(
+                        gpui_kit::component::input::Input::new(&deepl_input)
+                            .aria_label("DeepL API key"),
+                    )
                     .child(
                         pill(
                             "save-deepl",
@@ -1263,7 +1266,10 @@ mod tests {
         let key = cx.update(|window, _| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
-                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
+                .find(|element| {
+                    element.role() == Some(gpui::Role::PasswordInput)
+                        && element.label() == Some("API key")
+                })
                 .expect("password input")
         });
         assert_eq!(key.label(), Some("API key"));

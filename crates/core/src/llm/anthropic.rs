@@ -40,6 +40,46 @@ fn call_error(error: anthropic::CallError) -> LlmError {
     }
 }
 
+pub(crate) fn has_unsupported_trailing_slash_path(path: &str) -> bool {
+    let without_single_slash = path.strip_suffix('/').unwrap_or(path);
+    if without_single_slash.ends_with('/') {
+        return true;
+    }
+    without_single_slash
+        .strip_suffix("/v1")
+        .is_some_and(|prefix| prefix.ends_with('/'))
+}
+
+pub(crate) fn normalize_base_url(raw: &str) -> Result<reqwest::Url, LlmError> {
+    let mut url = reqwest::Url::parse(raw).map_err(|_| LlmError::InvalidRequest)?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.scheme() == "https"
+            || (url.scheme() == "http" && super::openai_compatible::is_loopback_base_url(raw)))
+    {
+        return Err(LlmError::InvalidRequest);
+    }
+    // The SDK appends /v1/messages and unconditionally trims all trailing slashes
+    // from base_url. Reject empty trailing segments (e.g. `/proxy//` or `/proxy//v1`)
+    // instead of letting the SDK silently rewrite the proxy path.
+    let raw_path = url.path();
+    if has_unsupported_trailing_slash_path(raw_path) {
+        return Err(LlmError::InvalidRequest);
+    }
+    let without_single_slash = raw_path.strip_suffix('/').unwrap_or(raw_path);
+    if let Some(prefix) = without_single_slash.strip_suffix("/v1") {
+        let prefix = prefix.to_owned();
+        url.set_path(&prefix);
+    } else if raw_path != without_single_slash {
+        let normalized = without_single_slash.to_owned();
+        url.set_path(&normalized);
+    }
+    Ok(url)
+}
+
 impl LlmProvider for AnthropicProvider {
     fn complete<'a>(
         &'a self,
@@ -54,26 +94,7 @@ impl LlmProvider for AnthropicProvider {
             if self.key.is_empty() {
                 return Err(LlmError::CredentialMissing);
             }
-            let mut url =
-                reqwest::Url::parse(&self.base_url).map_err(|_| LlmError::InvalidRequest)?;
-            if url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !(url.scheme() == "https"
-                    || (url.scheme() == "http"
-                        && super::openai_compatible::is_loopback_base_url(&self.base_url)))
-            {
-                return Err(LlmError::InvalidRequest);
-            }
-            // The SDK appends /v1/messages. Accept either an SDK-style base or
-            // a base ending in /v1, without dropping any preceding proxy path.
-            let path = url.path().trim_end_matches('/');
-            if let Some(prefix) = path.strip_suffix("/v1") {
-                let prefix = prefix.to_owned();
-                url.set_path(&prefix);
-            }
+            let url = normalize_base_url(&self.base_url)?;
             if request.model.trim().is_empty() {
                 return Err(LlmError::Unconfigured);
             }

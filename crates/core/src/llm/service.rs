@@ -305,4 +305,199 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn anthropic_rejects_empty_trailing_segments_and_preserves_internal_double_slash() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SettingsDatabase::open(root.path()).unwrap();
+        for bad in [
+            "https://example.com/proxy//",
+            "https://example.com/proxy//v1",
+            "https://example.com/proxy//v1/",
+            "https://example.com//v1",
+            "https://example.com/proxy/v1//",
+        ] {
+            let err = AnthropicProvider::new(bad, "fixture-key")
+                .complete(
+                    LlmRequest {
+                        model: "model".into(),
+                        messages: vec![LlmMessage::user_text("hi")],
+                        temperature: None,
+                        max_tokens: Some(8),
+                        stream: true,
+                        response_format: LlmResponseFormat::Text,
+                    },
+                    CancellationToken::new(),
+                    &mut |_| {},
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, LlmError::InvalidRequest, "{bad}");
+
+            let profile = ModelProfile {
+                id: "bad-anthropic".into(),
+                name: "Bad".into(),
+                protocol: ModelProtocol::Anthropic,
+                base_url: bad.into(),
+                default_model: "model".into(),
+                timeout_seconds: 10,
+                temperature: None,
+            };
+            let err = db.save_model_profile(&profile).unwrap_err().to_string();
+            assert!(err.contains("empty path segments"), "{bad}: {err}");
+        }
+
+        // Encoded slash and internal double slash before a final /v1 are preserved verbatim.
+        for (path, expected) in [
+            ("/proxy//nested/v1", "/proxy//nested/v1/messages"),
+            ("/proxy/a%2Fb/v1/", "/proxy/a%2fb/v1/messages"),
+            ("/proxy/v1/v1", "/proxy/v1/v1/messages"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert_ne!(n, 0);
+                    request.extend_from_slice(&buf[..n]);
+                    if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&request[..end]);
+                        let length: usize = head
+                            .lines()
+                            .find_map(|s| {
+                                s.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .and_then(|s| s.parse().ok())
+                            })
+                            .unwrap();
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let frame = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frame}",
+                            frame.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let result = AnthropicProvider::new(format!("{base}{path}"), "fixture-key")
+                .complete(
+                    LlmRequest {
+                        model: "model".into(),
+                        messages: vec![LlmMessage::user_text("hi")],
+                        temperature: None,
+                        max_tokens: Some(8),
+                        stream: true,
+                        response_format: LlmResponseFormat::Text,
+                    },
+                    CancellationToken::new(),
+                    &mut |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.text, "ok");
+            let sent = server.await.unwrap();
+            let head = sent.split_once("\r\n\r\n").unwrap().0.to_ascii_lowercase();
+            assert!(head.starts_with(&format!("post {expected} ")), "{head}");
+            assert!(head.contains("authorization: bearer fixture-key"), "{head}");
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_compatible_sends_saved_dpapi_bearer_key() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SettingsDatabase::open(root.path()).unwrap();
+        let credentials = WindowsCredentials::new(root.path()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/custom/v1", listener.local_addr().unwrap());
+        let profile = ModelProfile {
+            id: "compat-auth".into(),
+            name: "Compat Auth".into(),
+            protocol: ModelProtocol::OpenAiCompatible,
+            base_url: base,
+            default_model: "local-model".into(),
+            timeout_seconds: 10,
+            temperature: None,
+        };
+        db.save_model_profile(&profile).unwrap();
+        credentials.write(&profile.id, b"compat-secret").unwrap();
+        let resolved = ModelService::new(&db, &credentials)
+            .resolve_profile(&profile.id, None)
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&buf[..n]);
+                if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]);
+                    let length: usize = head
+                        .lines()
+                        .find_map(|s| {
+                            s.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|s| s.parse().ok())
+                        })
+                        .unwrap();
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let frame =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frame}",
+                        frame.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let result = resolved
+            .provider
+            .complete(
+                LlmRequest {
+                    model: resolved.model,
+                    messages: vec![LlmMessage::user_text("hi")],
+                    temperature: None,
+                    max_tokens: Some(8),
+                    stream: true,
+                    response_format: LlmResponseFormat::Text,
+                },
+                CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.text, "ok");
+        let sent = server.await.unwrap();
+        let head = sent.split_once("\r\n\r\n").unwrap().0.to_ascii_lowercase();
+        assert!(
+            head.starts_with("post /custom/v1/chat/completions "),
+            "{head}"
+        );
+        assert!(
+            head.contains("authorization: bearer compat-secret"),
+            "{head}"
+        );
+    }
 }

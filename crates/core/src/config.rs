@@ -239,6 +239,13 @@ impl SettingsDatabase {
         {
             bail!("model endpoint must use HTTPS, except for compatible local loopback services");
         }
+        if profile.protocol == ModelProtocol::Anthropic
+            && crate::llm::anthropic::has_unsupported_trailing_slash_path(url.path())
+        {
+            bail!(
+                "Anthropic base URL cannot end with empty path segments such as '//' or '//v1'; remove the extra slash"
+            );
+        }
         self.connection.execute("INSERT INTO model_profiles(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rusqlite::params![profile.id, serde_json::to_string(profile)?])?;
         Ok(())
     }

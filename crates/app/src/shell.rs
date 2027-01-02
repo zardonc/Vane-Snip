@@ -563,7 +563,12 @@ pub(crate) fn icon_pill(
     )
 }
 
-fn style_pill(button: Button, primary: bool, palette: Palette, cx: &gpui::App) -> Button {
+pub(crate) fn style_pill(
+    button: Button,
+    primary: bool,
+    palette: Palette,
+    cx: &gpui::App,
+) -> Button {
     let button = button.rounded(px(999.));
     if primary {
         // The primary variant also gives a split button's menu trigger the same opaque fill.
@@ -618,6 +623,7 @@ impl Render for Shell {
                         cx,
                     )
                     .on_click(cx.listener(|v, _, window, cx| {
+                        crate::models_settings::reset_all_key_inputs(v, window, cx);
                         let directory = v.settings.database().directory().to_path_buf();
                         let background = v.background.clone();
                         let locale = v.locale();

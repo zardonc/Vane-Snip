@@ -1,7 +1,19 @@
 use gpui::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Save, ChevronUp, ChevronDown, Trash]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        Save,
+        ChevronUp,
+        ChevronDown,
+        Trash,
+        Pencil,
+        Pin,
+        X,
+        ArrowLeftRight
+    ]
+);
 
 pub struct AppAssets;
 
@@ -34,6 +46,12 @@ mod tests {
             gpui_kit::assets::IconName::ChevronUp,
             gpui_kit::assets::IconName::ChevronDown,
             gpui_kit::assets::IconName::Trash,
+            gpui_kit::assets::IconName::Pencil,
+            gpui_kit::assets::IconName::Pin,
+            gpui_kit::assets::IconName::X,
+            gpui_kit::assets::IconName::ArrowLeftRight,
+            gpui_kit::assets::IconName::ArrowLeft,
+            gpui_kit::assets::IconName::Settings,
         ] {
             let path = name.path();
             assert!(AppAssets.load(&path).unwrap().is_some());

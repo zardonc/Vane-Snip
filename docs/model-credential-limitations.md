@@ -20,16 +20,18 @@ directly to Windows DPAPI (`CryptProtectData`) without an intermediate heap
 and credential values returned by `WindowsCredentials::read` and stored inside
 the three LLM provider structs are wrapped in `zeroize::Zeroizing`.
 
-The DeepL input is cleared on save, clear, leaving Models, hiding, and closing
-the window. Its save buffer and decrypted model/DeepL string handoffs remain
-inside `Zeroizing` owners, including validation failures before transport.
+The DeepL input is cleared on save, clear, leaving Models (including opening
+the embedded translation view via `open-translation`), hiding, and closing the
+window. Its save buffer and decrypted model/DeepL string handoffs remain inside
+`Zeroizing` owners, including validation failures before transport.
 
 The Windows adapter lives in `crates/app/src/windows_credentials.rs`; the core
 defines only `SecretStore` and credential status. DPAPI persistence tests run
 with the app adapter. Core model-resolution wire tests inject an in-memory
 secret store, and the native result-workspace tests exercise the real Windows
-composition root with a keyless loopback profile. Local compatible profiles
-without a saved key are labeled local/keyless, rather than missing a key.
+composition root with a keyless loopback profile. Local `OpenAiCompatible`
+profiles without a saved key are labeled local/keyless in both profile list
+cards and the draft editor badge, rather than missing a key.
 
 Maximum key length in the UI input is 4,096 bytes (while
 `WindowsCredentials::write` accepts up to 16,384 bytes).

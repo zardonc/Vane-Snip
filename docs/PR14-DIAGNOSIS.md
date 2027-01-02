@@ -10,7 +10,7 @@ observations. The pre-existing model-settings test-selector refactor is retained
 | --- | --- |
 | 1 | Translation observes LiveTheme and system appearance; panes/status use Palette. Native tests inspect painted colors in Light, Dark and System. |
 | 2 | One four-control translation header; options expand below. Embedded Back replaces Pin. Editor annotation inclusion stays in the menu, removing its redundant header control. |
-| 3 | Model edit/delete, key save and translation controls use icons, tooltips and accessible labels where clear. Ambiguous actions retain labels. |
+| 3 | Model edit/delete, key save, pin, cancel, swap and translation controls use bundled icons (including `Pencil`, `Pin`, `X`, `ArrowLeftRight` in `ExtraIcons`), tooltips and accessible labels where clear. Pin reflects active state. |
 | 4 | Sage/ice/charcoal result stages, themed inner cards and code font; peach/sage provenance badges; primary copy split capsule; ice feedback with information marker. |
 | 5 | Model UI, diagnostics, language names and translation actions use core en/zh catalogs. Catalog::global shares ownership. Picker values are independent of translated labels. |
 | 6 | Screenshot OCR errors remain typed through execution and presentation. Regressions cover context-wrapped missing-language errors and localized help. |
@@ -48,7 +48,7 @@ observations. The pre-existing model-settings test-selector refactor is retained
 | Repeated switches | ModelRoutes route/route_mut and shared recognized-type labels centralize common policy; protocol-specific mapping and UI-specific action captions retain explicit matches. |
 | Data clumps | ImageTranslationRequest and ResolvedModel group request/provider context; shared screenshot execution coordinates languages/cancellation. Wire functions retain explicit protocol-required fields. |
 | Feature envy | SettingsService owns durable profile/route operations; grouped form state/extracted sections localize GPUI callbacks. Atomic section writes protect other windows. |
-| Speculative generality | App calls ScreenshotTranslation::run_with. Dead-code suppressions removed. Gemini implements nonstream/JSON; Anthropic implements nonstream and explicitly rejects unsupported JSON. Wire tests cover contracts. |
+| Speculative generality | App calls ScreenshotTranslation::run_with. Unused duplicate `ports::SecretStore` removed. `#[allow(dead_code)]` remains on `LlmResponseFormat::JsonObject` (`crates/core/src/llm/mod.rs:82`). Gemini implements nonstream/JSON; Anthropic implements nonstream and explicitly rejects unsupported JSON. Wire tests cover contracts. |
 | Mysterious name | NetworkOrTimeout renamed Network, distinct from Timeout. RecognitionOutput.produced_by_model separates provenance from actual request mode. |
 
 ## Diagnosis evidence

@@ -495,12 +495,24 @@ async fn microsoft_chunks_unicode_and_preserves_paragraph_boundaries() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        for answer in ["一", "二", "三"] {
+        for (index, answer) in ["一", "二", "三"].into_iter().enumerate() {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0; 32768];
             let n = socket.read(&mut buf).await.unwrap();
             let request = String::from_utf8_lossy(&buf[..n]);
             assert!(request.contains("to=ja"));
+            if index == 1 {
+                assert!(
+                    request.contains("é"),
+                    "second chunk lost trailing UTF-8 char"
+                );
+            }
+            if index == 2 {
+                assert!(
+                    request.contains("最後"),
+                    "third chunk missing final paragraph"
+                );
+            }
             let body = format!(
                 r#"[{{"translations":[{{"text":"{answer}"}}],"detectedLanguage":{{"language":"en"}}}}]"#
             );
@@ -525,7 +537,12 @@ async fn microsoft_chunks_unicode_and_preserves_paragraph_boundaries() {
     let result = service
         .translate(
             TranslationRequest {
-                text: format!("{}\n\n最後", "é".repeat(1001)),
+                text: format!(
+                    "{}\n\n{}\n\n{}",
+                    "é".repeat(1001),
+                    "à".repeat(600),
+                    "最後".repeat(200)
+                ),
                 source: "auto".into(),
                 target: "ja".into(),
                 alternate_target: "de".into(),
@@ -864,6 +881,74 @@ async fn configured_model_can_be_used_through_the_common_translation_service() {
         .unwrap();
     assert_eq!(result.text, "Bonjour");
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_multi_paragraph_text_packs_paragraphs_per_limit() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured = requests.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0; 16384];
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                continue;
+            }
+            captured
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).to_string());
+            let body = r#"[{"translations":[{"text":"ok"}],"detectedLanguage":{"language":"en"}}]"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            if captured.lock().unwrap().len() >= 2 {
+                break;
+            }
+        }
+    });
+    let paragraphs: Vec<String> = (0..20)
+        .map(|i| format!("Paragraph {i:02} content filler text here for packing."))
+        .collect();
+    // ~1,040 chars total -> must fit in 2 Microsoft chunks (limit 1,000), not 20!
+    let text = paragraphs.join("\n\n");
+    assert!(text.len() > 1000 && text.len() < 1200);
+    let ms = TranslationService::quick_at(
+        QuickProvider::Microsoft,
+        format!("http://{address}"),
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    let result = ms
+        .translate(
+            TranslationRequest {
+                text,
+                source: "en".into(),
+                target: "zh-CN".into(),
+                alternate_target: "en".into(),
+            },
+            CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert!(!result.text.is_empty());
+    server.await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

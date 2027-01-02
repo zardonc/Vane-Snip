@@ -417,6 +417,7 @@ impl Editor {
                 self.busy = false;
                 self.error = None;
                 self.zoom_adjust = 1.;
+                self.ignore_annotations = false;
                 self.show_styles = false;
                 window.focus(&self.focus, cx);
                 cx.notify();
@@ -1707,12 +1708,32 @@ impl Render for Editor {
         let dock = self.toolbar(window, palette, cx);
         let bottom = div()
             .absolute()
-            .bottom(px(16.))
+            .bottom(px(12.))
             .w_full()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
-            .child(dock);
+            .gap_2()
+            .child(dock)
+            .child(
+                div()
+                    .occlude()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgb(palette.canvas))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .child(
+                        gpui_kit::component::button::Toggle::new("editor-ignore-annotations")
+                            .label(self.text("editor_ignore_annotations"))
+                            .checked(self.ignore_annotations)
+                            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                v.ignore_annotations = *checked;
+                                cx.notify();
+                            })),
+                    ),
+            );
         let mut bench = div()
             .flex_1()
             .pt(px(16.))

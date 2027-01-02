@@ -40,18 +40,19 @@ preferences. No screenshot bytes or recognition history enter SQLite.
   or OS conflicts retain the original binding. Local shortcuts stay separate
   from the global registration layer.
 - `Shell::request_capture` remains the region entry point. `DesktopEvent` adds
-  `Fullscreen`, `WindowCapture`, `CaptureEnded`, and `Notice(String)` alongside
-  Capture/Open/Quit. `CaptureEnded` restores Settings only if this capture hid a
-  previously visible, unpinned Settings window.
+  `Fullscreen`, `WindowCapture`, `CaptureRecognize`, `TranslateCapture`,
+  `CaptureEnded`, and `Notice(String)` alongside Capture/Open/Quit.
+  `CaptureEnded` restores Settings only if this capture hid a previously visible,
+  unpinned Settings window.
 - `overlay::launch_with_options` takes `CaptureOptions { mode, auto_recognize,
   cursor, preferences, events, translate }`. `auto_recognize` starts the saved
   recognition default; `translate` starts screenshot translation after selection.
   Window-buffer captures still feed `session.crop()`;
   the editor and recognition workers should preserve their own action branches.
 - `settings_center::render_with_actions` accepts extra header elements for the
-  recognition worker's Open/Paste entry points. The pin action is appended; the
-  shared header enforces the four-action limit. Pass an empty action vector when
-  no additional input actions are needed.
+  Shell's `open-translation` action and the recognition worker's Open/Paste entry
+  points. The pin action is appended; the shared header enforces the four-action
+  limit. Pass an empty action vector when no additional input actions are needed.
 
 Fullscreen shows a 250ms selection border before quick actions or silent
 output. Silent copy writes the Windows image clipboard. Silent save writes a

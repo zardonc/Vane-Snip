@@ -136,7 +136,7 @@ fn spawn_probe_completion(
                             result.elapsed.as_millis(),
                             result.response
                         ),
-                        Err(error) => crate::translation::friendly_error(error.code(), locale),
+                        Err(error) => crate::recognition::model_error_message(error.code(), locale),
                     });
                     cx.notify();
                 }
@@ -699,22 +699,45 @@ fn draft_groups(
     let mut groups = Vec::new();
     if view.models.model_draft.is_some() {
         let mut fields = Vec::new();
-        let local = view.models.model_draft.as_ref().is_some_and(|profile| {
-            vane_core::llm::openai_compatible::is_loopback_base_url(&profile.base_url)
-        });
+        let (is_local, is_keyless) = view
+            .models
+            .model_draft
+            .as_ref()
+            .map_or((false, false), |p| {
+                let local = p.protocol == vane_core::config::ModelProtocol::OpenAiCompatible
+                    && vane_core::llm::openai_compatible::is_loopback_base_url(&p.base_url);
+                let keyless = local
+                    && credentials(view)
+                        .and_then(|s| s.read(&p.id))
+                        .ok()
+                        .flatten()
+                        .is_none();
+                (local, keyless)
+            });
         fields.push(SettingItem::render(move |_, _, _| {
             div().child(
                 div()
-                    .bg(rgb(if local { palette.sage } else { palette.peach }))
-                    .text_color(rgb(if local {
+                    .bg(rgb(if is_local {
+                        palette.sage
+                    } else {
+                        palette.peach
+                    }))
+                    .text_color(rgb(if is_local {
                         palette.sage_ink
                     } else {
                         palette.peach_ink
                     }))
                     .rounded_full()
                     .px_2()
-                    .child(if local {
-                        label(locale, "models_dpapi_encrypted_local")
+                    .child(if is_local {
+                        label(
+                            locale,
+                            if is_keyless {
+                                "local_keyless"
+                            } else {
+                                "models_dpapi_encrypted_local"
+                            },
+                        )
                     } else {
                         label(locale, "models_dpapi_encrypted_remote")
                     }),
@@ -968,7 +991,11 @@ fn draft_groups(
                                 .model_draft
                                 .as_ref()
                                 .ok_or_else(|| label(locale, "models_no_profile"))
-                                .and_then(|p| credentials(view)?.clear(&p.id));
+                                .and_then(|p| {
+                                    credentials(view)
+                                        .and_then(|s| s.clear(&p.id))
+                                        .map_err(|_| label(locale, "models_clear_key_failed"))
+                                });
                             view.models.model_notice = Some(
                                 result
                                     .err()
@@ -1031,8 +1058,11 @@ fn draft_groups(
                                         );
                                     }
                                     Err(error) => view.models.model_notice = Some(if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
-                                        crate::translation::friendly_error(error.code(), locale)
-                                    } else { error.to_string() }),
+                                        crate::recognition::model_error_message(error.code(), locale)
+                                    } else {
+                                        vane_core::i18n::Catalog::global()
+                                            .configuration_error(locale, &error.to_string())
+                                    }),
                                 }
                                 cx.notify();
                             });
@@ -1048,6 +1078,19 @@ fn draft_groups(
                 .items(fields),
         );
     }
+    let is_success = view.models.model_notice.as_deref().is_some_and(|n| {
+        [
+            "models_deleted",
+            "models_key_saved",
+            "models_key_cleared",
+            "models_key_updated",
+            "models_profile_saved",
+        ]
+        .iter()
+        .any(|key| n == label(locale, key))
+            || n == "Profile saved"
+    });
+    let is_error = view.models.model_notice.is_some() && !is_success;
     if let Some(notice) = view
         .models
         .model_notice
@@ -1059,9 +1102,17 @@ fn draft_groups(
                 div()
                     .p_3()
                     .rounded_xl()
-                    .bg(rgb(palette.ice))
-                    .text_color(rgb(palette.ink))
-                    .child(format!("ⓘ {notice}"))
+                    .bg(rgb(if is_error { palette.peach } else { palette.ice }))
+                    .text_color(rgb(if is_error {
+                        palette.peach_ink
+                    } else {
+                        palette.ink
+                    }))
+                    .child(if is_error {
+                        notice.clone()
+                    } else {
+                        format!("ⓘ {notice}")
+                    })
             })),
         );
     }

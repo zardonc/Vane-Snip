@@ -116,7 +116,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
     let settings = current(view);
     let kinds = [
-        (RecognizedType::Text, "type_text"),
+        (RecognizedType::Text, "preset_text"),
         (RecognizedType::Table, "preset_table"),
         (RecognizedType::Formula, "preset_formula"),
         (RecognizedType::Code, "preset_code"),

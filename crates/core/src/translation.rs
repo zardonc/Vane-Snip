@@ -601,12 +601,10 @@ impl TranslationService {
                         .to_ascii_uppercase()
                         .into();
                 }
+                let auth = zeroize::Zeroizing::new(format!("DeepL-Auth-Key {}", key.as_str()));
                 client
                     .post(&self.endpoint)
-                    .header(
-                        reqwest::header::AUTHORIZATION,
-                        format!("DeepL-Auth-Key {}", key.as_str()),
-                    )
+                    .header(reqwest::header::AUTHORIZATION, auth.as_str())
                     .json(&payload)
             }
             Backend::Model { .. } => return Err(LlmError::InvalidRequest),
@@ -792,20 +790,19 @@ fn chunks(mut text: &str, limit: usize) -> Vec<(&str, &str)> {
             .nth(limit)
             .map_or(text.len(), |(i, _)| i);
         let prefix = &text[..end];
-        let cut = prefix
-            .find("\r\n\r\n")
-            .or_else(|| prefix.find("\n\n"))
-            .filter(|i| *i > 0)
-            .unwrap_or_else(|| {
-                if end == text.len() {
-                    end
-                } else {
-                    prefix
-                        .rfind(char::is_whitespace)
-                        .filter(|i| *i > 0)
-                        .unwrap_or(end)
-                }
-            });
+        let cut = if end == text.len() {
+            end
+        } else {
+            let crlf = prefix.rfind("\r\n\r\n").filter(|i| *i > 0);
+            let lf = prefix.rfind("\n\n").filter(|i| *i > 0);
+            crlf.max(lf).unwrap_or_else(|| {
+                prefix
+                    .rfind('\n')
+                    .filter(|i| *i > 0)
+                    .or_else(|| prefix.rfind(char::is_whitespace).filter(|i| *i > 0))
+                    .unwrap_or(end)
+            })
+        };
         let body = text[..cut].trim_end_matches(char::is_whitespace);
         let next = text.len() - text[cut..].trim_start_matches(char::is_whitespace).len();
         result.push((body, &text[body.len()..next]));

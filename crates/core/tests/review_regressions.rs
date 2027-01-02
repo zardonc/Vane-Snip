@@ -65,10 +65,7 @@ fn slot_one_commits_provider_and_profile_together_and_rejects_dangling_routes() 
         observer.current().translation.channel,
         TranslationChannel::DeepLPro
     );
-    assert_eq!(
-        db.model_routes().unwrap().translation.unwrap().profile_id,
-        "local"
-    );
+    assert!(db.model_routes().unwrap().translation.is_none());
 }
 
 #[test]

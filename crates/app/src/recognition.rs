@@ -126,14 +126,26 @@ fn remember_mode(mode: RecognitionMode, cx: &App) {
             return Ok(());
         };
         let db = vane_core::config::SettingsDatabase::open(&path.0)?;
-        let mut settings = db.load_application()?;
-        settings.recognition.remember(mode);
-        settings.recognition.validate()?;
-        db.save_application(&settings)?;
+        db.update_application(|settings| {
+            settings.recognition.remember(mode);
+            settings.recognition.validate()?;
+            Ok(())
+        })?;
         Ok(())
     })();
     if let Err(error) = result {
         eprintln!("Unable to save recognition choice: {error}");
+    }
+}
+
+pub(crate) fn model_error_message(error: &str, locale: Locale) -> String {
+    let catalog = Catalog::global();
+    let key = format!("models_error_{error}");
+    let text = catalog.text(locale, &key);
+    if text == key {
+        catalog.text(locale, "models_error_unknown").into()
+    } else {
+        text.into()
     }
 }
 
@@ -378,6 +390,7 @@ pub struct ResultWindow {
     detected_type: Option<vane_core::recognition::RecognizedType>,
     profile_override: Option<String>,
     remote_model: bool,
+    local_model_has_key: bool,
     source_view: bool,
     source_editor: Entity<EditorState>,
     question: Entity<gpui_kit::component::input::TextareaState>,
@@ -481,6 +494,7 @@ impl ResultWindow {
             detected_type: None,
             profile_override: None,
             remote_model: false,
+            local_model_has_key: false,
             source_view: false,
             source_editor,
             question: cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx)),
@@ -729,6 +743,11 @@ impl ResultWindow {
             .ok()
             .and_then(|m| m.as_ref())
             .is_some_and(|m| !m.is_local);
+        self.local_model_has_key = model
+            .as_ref()
+            .ok()
+            .and_then(|m| m.as_ref())
+            .is_some_and(|m| m.is_local && m.has_key);
         let (send, receive) = async_channel::unbounded();
         let _completion = self.background.dispatch(async move {
             let started = std::time::Instant::now();
@@ -945,7 +964,7 @@ impl ResultWindow {
         } else if error.is::<ContinueAiUnconfigured>() {
             self.text("continue_ai_unconfigured")
         } else if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
-            crate::translation::friendly_error(error.code(), self.locale)
+            model_error_message(error.code(), self.locale)
         } else {
             self.text("recognition_failed")
         }
@@ -1138,11 +1157,35 @@ impl Render for ResultWindow {
                                 .when(self.detected_type == Some(RecognizedType::Table), |v| {
                                     v.bg(rgb(p.canvas))
                                 })
-                                .child(
-                                    TextView::markdown("recognized-ai", output.text.clone())
-                                        .selectable(true)
-                                        .on_link_click(|_, _, _, _| {}),
-                                ),
+                                .child({
+                                    let mut tv =
+                                        TextView::markdown("recognized-ai", output.text.clone())
+                                            .selectable(true)
+                                            .on_link_click(|_, _, _, _| {});
+                                    if code {
+                                        let mut code_block = gpui::StyleRefinement::default()
+                                            .bg(rgb(0x1f2329))
+                                            .text_color(rgb(0xf5f3f1));
+                                        code_block.corner_radii.top_left = Some(px(12.).into());
+                                        code_block.corner_radii.top_right = Some(px(12.).into());
+                                        code_block.corner_radii.bottom_left = Some(px(12.).into());
+                                        code_block.corner_radii.bottom_right = Some(px(12.).into());
+                                        let style = gpui_kit::component::text::TextViewStyle {
+                                            highlight_theme:
+                                                gpui_kit::component::highlighter::HighlightTheme::default_dark(),
+                                            code_block,
+                                            inline_code: gpui::HighlightStyle {
+                                                color: Some(rgb(0xf5f3f1).into()),
+                                                background_color: Some(rgb(0x282d36).into()),
+                                                ..Default::default()
+                                            },
+                                            is_dark: true,
+                                            ..Default::default()
+                                        };
+                                        tv = tv.style(style);
+                                    }
+                                    tv
+                                }),
                         ),
                 );
             } else if output.mode == RecognitionMode::Text {
@@ -1242,26 +1285,43 @@ impl Render for ResultWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
+                    .child({
+                        let is_model_output = show_source_toggle;
+                        let is_remote = is_model_output && self.remote_model;
+                        let badge_bg = if is_remote { p.peach } else { p.sage };
+                        let badge_fg = if is_remote { p.peach_ink } else { p.sage_ink };
+                        let badge_text = if let Some(kind) = self.detected_type {
+                            let name = recognized_type_label(&self.catalog, self.locale, kind);
+                            if is_model_output {
+                                let scope = self.text(if self.remote_model {
+                                    "remote_badge_tag"
+                                } else {
+                                    "local_badge_tag"
+                                });
+                                format!("{name} · {scope}")
+                            } else {
+                                name
+                            }
+                        } else if is_model_output {
+                            self.text(if self.remote_model {
+                                "recognition_ai"
+                            } else if self.local_model_has_key {
+                                "local_keyed"
+                            } else {
+                                "local_keyless"
+                            })
+                        } else {
+                            self.text("offline")
+                        };
                         div()
                             .px_3()
                             .py_1()
                             .rounded_full()
-                            .bg(rgb(if show_source_toggle && self.remote_model { p.peach } else { p.sage }))
-                            .text_color(rgb(if show_source_toggle { p.peach_ink } else { p.sage_ink }))
+                            .bg(rgb(badge_bg))
+                            .text_color(rgb(badge_fg))
                             .text_sm()
-                            .child(if let Some(kind) = self.detected_type {
-                                recognized_type_label(&self.catalog, self.locale, kind)
-                            } else if self
-                                .output
-                                .as_ref()
-                                .is_some_and(|o| o.produced_by_model)
-                            {
-                                self.text(if self.remote_model { "recognition_ai" } else { "local_keyless" })
-                            } else {
-                                self.text("offline")
-                            }),
-                    )
+                            .child(badge_text)
+                    })
                     .when_some(engine, |v, label| {
                         v.child(div().text_xs().text_color(rgb(p.muted)).child(label))
                     })
@@ -1331,27 +1391,46 @@ impl Render for ResultWindow {
                             .when(!copy_text.is_empty(), |v| {
                                 let text = copy_text.clone();
                                 let label = self.text(if show_source_toggle { "copy_markdown" } else { "copy_result" });
-                                v.child(DropdownButton::new("copy-formats")
-                                    .button(pill("copy-result", label, true, p, cx)
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                                            if let Some(view) = copied_view.upgrade() {
-                                                view.update(cx, |v, cx| { v.copied = true; cx.notify(); });
-                                            }
-                                        }))
-                                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                                        let mut formats = vec![];
-                                        if let Some(table) = &table_tsv { formats.push(("TSV", table.clone())); }
-                                        if let Some(formula) = &formula {
-                                            formats.push(("LaTeX $…$", format!("${formula}$")));
-                                            formats.push(("LaTeX $$…$$", format!("$${formula}$$")));
+                                let primary = pill("copy-result", label, true, p, cx)
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                                        if let Some(view) = copied_view.upgrade() {
+                                            view.update(cx, |v, cx| { v.copied = true; cx.notify(); });
                                         }
-                                        for (label, text) in formats {
-                                            menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(label)
-                                                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))));
-                                        }
-                                        menu
-                                    }))
+                                    });
+                                let mut formats = Vec::new();
+                                if let Some(table) = &table_tsv {
+                                    formats.push((self.text("copy_table_tsv"), table.clone()));
+                                }
+                                if let Some(formula) = &formula {
+                                    formats.push((self.text("copy_formula_inline"), format!("${formula}$")));
+                                    formats.push((self.text("copy_formula_display"), format!("$${formula}$$")));
+                                }
+                                if formats.is_empty() {
+                                    v.child(primary)
+                                } else {
+                                    let menu_copied = cx.weak_entity();
+                                    v.child(
+                                        DropdownButton::new("copy-formats")
+                                            .button(primary)
+                                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                                                for (label, text) in &formats {
+                                                    let text = text.clone();
+                                                    let copied = menu_copied.clone();
+                                                    menu = menu.item(
+                                                        gpui_kit::component::menu::PopupMenuItem::new(label.clone())
+                                                            .on_click(move |_, _, cx| {
+                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                                                                if let Some(view) = copied.upgrade() {
+                                                                    view.update(cx, |v, cx| { v.copied = true; cx.notify(); });
+                                                                }
+                                                            }),
+                                                    );
+                                                }
+                                                menu
+                                            }),
+                                    )
+                                }
                             }),
                     ),
             )
@@ -2042,6 +2121,32 @@ mod tests {
             catalog.shortcut_label(Locale::Chinese, ShortcutAction::CaptureRecognize),
             "截图并识别"
         );
+    }
+
+    #[test]
+    fn model_error_messages_do_not_use_translation_copy() {
+        for code in [
+            "cancelled",
+            "credential_missing",
+            "unconfigured",
+            "credential_unreadable",
+            "credential_store_unavailable",
+            "auth_failed",
+            "quota_or_rate_limited",
+            "timeout",
+            "network_error",
+            "service_unavailable",
+            "invalid_response",
+            "invalid_request",
+        ] {
+            let en = model_error_message(code, Locale::English);
+            let zh = model_error_message(code, Locale::Chinese);
+            assert!(
+                !en.is_empty() && !en.to_ascii_lowercase().contains("translation"),
+                "{code}: {en}"
+            );
+            assert!(!zh.is_empty() && !zh.contains("翻译"), "{code}: {zh}");
+        }
     }
 }
 

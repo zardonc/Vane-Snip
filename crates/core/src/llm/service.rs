@@ -20,6 +20,7 @@ pub struct ResolvedModel {
     pub model: String,
     pub temperature: Option<f32>,
     pub is_local: bool,
+    pub has_key: bool,
     pub provider: Box<dyn LlmProvider>,
 }
 
@@ -98,6 +99,7 @@ impl<'a> ModelService<'a> {
             key.push_str(std::str::from_utf8(value).map_err(|_| LlmError::CredentialUnreadable)?);
         }
         drop(secret);
+        let has_key = !key.is_empty();
         let provider = make_provider(&profile, key);
         Ok(ResolvedModel {
             model: model_override
@@ -106,6 +108,7 @@ impl<'a> ModelService<'a> {
             temperature: profile.temperature,
             is_local: profile.protocol == ModelProtocol::OpenAiCompatible
                 && is_loopback_base_url(&profile.base_url),
+            has_key,
             provider,
         })
     }

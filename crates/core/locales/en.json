@@ -267,5 +267,22 @@
   "credential_cannot_inspect_credential_lock": "Cannot inspect credential lock",
   "credential_invalid_credential_lock": "Invalid credential lock",
   "credential_credential_store_is_busy_or_unavailable": "Credential store is busy or unavailable",
-  "credential_credential_is_too_large": "Credential is too large"
+  "credential_credential_is_too_large": "Credential is too large",
+  "local_keyed": "Local · keyed",
+  "remote_badge_tag": "Remote",
+  "local_badge_tag": "Local",
+  "models_clear_key_failed": "Could not clear the saved key. Check Windows permissions and retry.",
+  "models_error_cancelled": "Request cancelled.",
+  "models_error_credential_missing": "No API key is saved for this model profile. Save a key and retry.",
+  "models_error_unconfigured": "No model profile is configured for this task. Configure one in Settings and retry.",
+  "models_error_credential_unreadable": "The saved API key cannot be read. Save it again in Settings.",
+  "models_error_credential_store_unavailable": "Credential storage is unavailable. Check Windows permissions and retry.",
+  "models_error_auth_failed": "Authentication failed. Check the API key, protocol, and endpoint, then retry.",
+  "models_error_quota_or_rate_limited": "Quota exceeded or rate limited. Retry later or switch model profiles.",
+  "models_error_timeout": "Model request timed out. Check your connection or timeout setting and retry.",
+  "models_error_network": "Unable to reach the model endpoint. Check your network and Base URL, then retry.",
+  "models_error_service_unavailable": "The model service is temporarily unavailable. Retry later or switch profiles.",
+  "models_error_invalid_response": "The model returned an invalid or empty response. Retry or switch models.",
+  "models_error_invalid_request": "The model rejected the request (check model name, Base URL, or vision support).",
+  "models_error_unknown": "Model request failed. Check your profile settings and retry."
 }

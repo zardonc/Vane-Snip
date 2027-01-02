@@ -150,6 +150,7 @@ pub struct TranslationView {
     actual_languages: Option<(String, String)>,
     pinned: bool,
     vision_image: Option<Raster>,
+    last_auto_source: Option<String>,
     pub(crate) embedded: bool,
     options_open: bool,
     aligned_paragraph: usize,
@@ -171,7 +172,7 @@ fn picker(
                         let label = if LANGUAGES.contains(&value) {
                             language_label(locale, value)
                         } else if value == "Model" {
-                            vane_core::i18n::Catalog::bundled()
+                            vane_core::i18n::Catalog::global()
                                 .text(locale, "translation_model")
                                 .into()
                         } else if value == "DeepL Free" || value == "DeepL Pro" {
@@ -256,6 +257,7 @@ impl TranslationView {
             actual_languages: None,
             pinned: false,
             vision_image: None,
+            last_auto_source: None,
             embedded: false,
             options_open: false,
             aligned_paragraph: 0,
@@ -313,7 +315,39 @@ impl TranslationView {
         }
     }
 
+    fn reload_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = SettingsDatabase::open(&self.directory)
+            .and_then(|db| db.load_application())
+            .unwrap_or_default()
+            .translation;
+        let from = LANGUAGES
+            .iter()
+            .copied()
+            .find(|v| *v == settings.source)
+            .unwrap_or("auto");
+        let to = LANGUAGES[1..]
+            .iter()
+            .copied()
+            .find(|v| *v == settings.target)
+            .unwrap_or("zh-CN");
+        let provider = match settings.channel {
+            TranslationChannel::Google => "Google",
+            TranslationChannel::Microsoft => "Microsoft",
+            TranslationChannel::Model => "Model",
+            TranslationChannel::DeepLFree => "DeepL Free",
+            TranslationChannel::DeepLPro => "DeepL Pro",
+        };
+        self.from
+            .update(cx, |s, cx| s.set_selected_value(&from, window, cx));
+        self.to
+            .update(cx, |s, cx| s.set_selected_value(&to, window, cx));
+        self.provider
+            .update(cx, |s, cx| s.set_selected_value(&provider, window, cx));
+    }
+
     fn run(&mut self, image: Option<Raster>, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.source.read(cx).value().to_string();
+        let is_new_image = image.is_some();
         if let Some(image) = &image {
             let vision = SettingsDatabase::open(&self.directory)
                 .and_then(|db| db.load_application())
@@ -321,8 +355,20 @@ impl TranslationView {
                     app.translation.screenshot_mode == ScreenshotTranslationMode::Vision
                 });
             self.vision_image = vision.then(|| image.clone());
+            self.last_auto_source = None;
         }
-        let image = image.or_else(|| self.vision_image.clone());
+        // Only reuse the cached vision image when the user hasn't edited the source text.
+        let source_edited = !is_new_image
+            && self
+                .last_auto_source
+                .as_deref()
+                .is_some_and(|s| s != source)
+            || (!is_new_image && self.last_auto_source.is_none() && !source.is_empty());
+        let image = if source_edited {
+            None
+        } else {
+            image.or_else(|| self.vision_image.clone())
+        };
         if let Some(cancel) = self.cancellation.take() {
             cancel.cancel();
         }
@@ -330,7 +376,6 @@ impl TranslationView {
         let generation = self.generation;
         let cancel = CancellationToken::new();
         self.cancellation = Some(cancel.clone());
-        let source = self.source.read(cx).value().to_string();
         let from = self
             .from
             .read(cx)
@@ -370,21 +415,24 @@ impl TranslationView {
         self.background.dispatch(async move {
             let prepare = || -> Result<_, String> {
                 let db = SettingsDatabase::open(&directory).map_err(|e| e.to_string())?;
-                let mut app = db.load_application().map_err(|e| e.to_string())?;
-                app.translation.alternate_target = resolve_alternate_target(
-                    &to,
-                    &app.translation.target,
-                    &app.translation.alternate_target,
-                );
-                app.translation.channel = channel;
-                app.translation.source = from;
-                app.translation.target = to;
-                // Persist the user's text route before a one-shot vision override.
+                let mut saved_translation = None;
                 db.update_application(|next| {
-                    next.translation = app.translation.clone();
+                    next.translation.alternate_target = resolve_alternate_target(
+                        &to,
+                        &next.translation.target,
+                        &next.translation.alternate_target,
+                    );
+                    next.translation.channel = channel;
+                    next.translation.source = from.clone();
+                    next.translation.target = to.clone();
+                    saved_translation = Some(next.translation.clone());
                     Ok(())
                 })
                 .map_err(|e| e.to_string())?;
+                let mut app = db.load_application().map_err(|e| e.to_string())?;
+                if let Some(translation) = saved_translation {
+                    app.translation = translation;
+                }
                 let vision = image.is_some()
                     && app.translation.screenshot_mode == ScreenshotTranslationMode::Vision;
                 if vision {
@@ -447,9 +495,11 @@ impl TranslationView {
                             return;
                         }
                         match event {
-                            Event::Source(text) => view
-                                .source
-                                .update(cx, |v, cx| v.set_value(text, window, cx)),
+                            Event::Source(text) => {
+                                view.last_auto_source = Some(text.clone());
+                                view.source
+                                    .update(cx, |v, cx| v.set_value(text, window, cx));
+                            }
                             Event::Delta(delta) => {
                                 view.output_text.push_str(&delta);
                                 let text = view.output_text.clone();
@@ -517,7 +567,7 @@ async fn execute_translation(
 
 fn display_error(error: &anyhow::Error, locale: Locale) -> String {
     if error.is::<crate::windows_ocr::MissingOcrLanguages>() {
-        vane_core::i18n::Catalog::bundled()
+        vane_core::i18n::Catalog::global()
             .text(locale, "ocr_missing_languages")
             .into()
     } else {
@@ -526,7 +576,7 @@ fn display_error(error: &anyhow::Error, locale: Locale) -> String {
 }
 
 pub(crate) fn friendly_error(error: &str, locale: Locale) -> String {
-    let catalog = vane_core::i18n::Catalog::bundled();
+    let catalog = vane_core::i18n::Catalog::global();
     let key = format!("service_{error}");
     let text = catalog.text(locale, &key);
     if text == key {
@@ -536,10 +586,33 @@ pub(crate) fn friendly_error(error: &str, locale: Locale) -> String {
     }
 }
 
+fn normalize_detected_language(code: &str) -> &'static str {
+    let lower = code.trim().to_ascii_lowercase();
+    if let Some(exact) = LANGUAGES
+        .iter()
+        .copied()
+        .find(|s| *s != "auto" && s.eq_ignore_ascii_case(&lower))
+    {
+        return exact;
+    }
+    if lower == "zh" || lower.starts_with("zh-hans") || lower == "zh-sg" {
+        return "zh-CN";
+    }
+    if lower.starts_with("zh-hant") || lower == "zh-hk" || lower == "zh-mo" || lower == "zh-tw" {
+        return "zh-TW";
+    }
+    let primary = lower.split('-').next().unwrap_or(&lower);
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|s| *s != "auto" && s.eq_ignore_ascii_case(primary))
+        .unwrap_or("en")
+}
+
 impl Render for TranslationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::appearance::palette(window, cx);
-        let catalog = vane_core::i18n::Catalog::bundled();
+        let catalog = vane_core::i18n::Catalog::global();
         let text = |key| catalog.text(self.locale, key).to_owned();
         let source_paragraphs: Vec<String> = self
             .source
@@ -570,25 +643,34 @@ impl Render for TranslationView {
                     .border_b_1()
                     .border_color(rgb(p.border))
                     .child(
-                        crate::shell::icon_pill(
-                            if self.embedded {
-                                "translation-back"
+                        {
+                            let button = crate::shell::icon_pill(
+                                if self.embedded {
+                                    "translation-back"
+                                } else {
+                                    "pin-translation"
+                                },
+                                if self.embedded {
+                                    gpui_kit::assets::IconName::ArrowLeft
+                                } else {
+                                    gpui_kit::assets::IconName::Pin
+                                },
+                                text(if self.embedded {
+                                    "back"
+                                } else if self.pinned {
+                                    "pinned"
+                                } else {
+                                    "translation_pin"
+                                }),
+                                p,
+                                cx,
+                            );
+                            if !self.embedded && self.pinned {
+                                crate::shell::style_pill(button, true, p, cx)
                             } else {
-                                "pin-translation"
-                            },
-                            if self.embedded {
-                                gpui_kit::assets::IconName::ArrowLeft
-                            } else {
-                                gpui_kit::assets::IconName::Pin
-                            },
-                            text(if self.embedded {
-                                "back"
-                            } else {
-                                "translation_pin"
-                            }),
-                            p,
-                            cx,
-                        )
+                                button
+                            }
+                        }
                         .on_click(cx.listener(|v, _, window, cx| {
                             if v.embedded {
                                 cx.emit(Back);
@@ -714,11 +796,7 @@ impl Render for TranslationView {
                                             } else {
                                                 source
                                             };
-                                            let source = LANGUAGES
-                                                .iter()
-                                                .copied()
-                                                .find(|s| *s == source && *s != "auto")
-                                                .unwrap_or("en");
+                                            let source = normalize_detected_language(source);
                                             v.from.update(cx, |s, cx| {
                                                 s.set_selected_value(&target, w, cx)
                                             });
@@ -880,6 +958,7 @@ pub(crate) fn open_input(
             view.update(cx, |view, cx| {
                 view.locale = locale;
                 view.background = background;
+                view.reload_from_settings(window, cx);
                 if let Some(image) = image {
                     view.run(Some(image), window, cx);
                 }
@@ -1401,6 +1480,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn normalize_detected_language_maps_deepl_and_microsoft_codes() {
+        assert_eq!(normalize_detected_language("ZH"), "zh-CN");
+        assert_eq!(normalize_detected_language("zh-Hans"), "zh-CN");
+        assert_eq!(normalize_detected_language("zh-SG"), "zh-CN");
+        assert_eq!(normalize_detected_language("zh-Hant"), "zh-TW");
+        assert_eq!(normalize_detected_language("zh-HK"), "zh-TW");
+        assert_eq!(normalize_detected_language("FR"), "fr");
+        assert_eq!(normalize_detected_language("EN-US"), "en");
+        assert_eq!(normalize_detected_language("JA"), "ja");
     }
 }
 

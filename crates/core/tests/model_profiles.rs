@@ -96,3 +96,28 @@ fn profiles_reject_unsafe_urls_and_invalid_settings() {
     assert!(db.save_model_profile(&profile).is_err());
     assert!(db.model_profiles().unwrap().is_empty());
 }
+
+#[test]
+fn switching_translation_slot_away_from_model_unlocks_profile_deletion() {
+    use vane_core::settings::TranslationChannel;
+    let root = tempfile::tempdir().unwrap();
+    let db = SettingsDatabase::open(root.path()).unwrap();
+    let profile = ModelProfile {
+        id: "slot-one".into(),
+        name: "Slot One".into(),
+        protocol: ModelProtocol::OpenAi,
+        base_url: "https://api.openai.com/v1".into(),
+        default_model: "gpt-4o-mini".into(),
+        timeout_seconds: 30,
+        temperature: None,
+    };
+    db.save_model_profile(&profile).unwrap();
+    db.select_translation_route(TranslationChannel::Model, Some("slot-one"))
+        .unwrap();
+    assert!(db.delete_model_profile("slot-one").is_err());
+    db.select_translation_route(TranslationChannel::Google, None)
+        .unwrap();
+    assert!(db.model_routes().unwrap().translation.is_none());
+    db.delete_model_profile("slot-one").unwrap();
+    assert!(db.model_profiles().unwrap().is_empty());
+}

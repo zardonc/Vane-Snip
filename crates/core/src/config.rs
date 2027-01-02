@@ -401,6 +401,7 @@ impl SettingsDatabase {
         let transaction = state
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut routes = read_model_routes(&transaction)?;
         if channel == TranslationChannel::Model {
             let profile =
                 profile.ok_or_else(|| anyhow::anyhow!("model route requires a profile"))?;
@@ -410,13 +411,17 @@ impl SettingsDatabase {
                 |row| row.get(0),
             )?;
             anyhow::ensure!(exists, "model route references a missing profile");
-            let mut routes = read_model_routes(&transaction)?;
             routes.translation = Some(ModelRoute {
                 profile_id: profile.into(),
                 model_override: None,
             });
-            transaction.execute("INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&routes)?])?;
+        } else {
+            routes.translation = None;
         }
+        transaction.execute(
+            "INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&routes)?],
+        )?;
         let json: Option<String> = transaction
             .query_row(
                 "SELECT value FROM application_settings WHERE id=1",

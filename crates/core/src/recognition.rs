@@ -271,6 +271,72 @@ pub fn markdown_table_to_tsv(source: &str) -> Option<String> {
     )
 }
 
+/// Detect a fenced code block language (e.g. "rust", "python") when present.
+pub fn detect_code_language(source: &str) -> Option<&str> {
+    let line = source.lines().find(|l| !l.trim().is_empty())?.trim();
+    let fence = line
+        .strip_prefix("```")
+        .or_else(|| line.strip_prefix("~~~"))?;
+    let lang = fence.split_whitespace().next().unwrap_or("");
+    (!lang.is_empty()
+        && lang
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#')))
+    .then_some(lang)
+}
+
+fn has_unescaped_delimiter(text: &str, delimiter: &str) -> bool {
+    let mut index = 0;
+    while let Some(offset) = text[index..].find(delimiter) {
+        let pos = index + offset;
+        let backslashes = text[..pos].chars().rev().take_while(|&c| c == '\\').count();
+        if backslashes % 2 == 0 {
+            return true;
+        }
+        index = pos + delimiter.len();
+    }
+    false
+}
+
+/// Extract a formula body from optional fenced math blocks or matching outer math delimiters.
+pub fn extract_formula_body(source: &str) -> Option<String> {
+    let mut text = source.trim();
+    if text.is_empty() {
+        return None;
+    }
+    for fence in ["```", "~~~"] {
+        if let Some(rest) = text.strip_prefix(fence)
+            && let Some(newline) = rest.find('\n')
+        {
+            let inner = &rest[newline + 1..];
+            if let Some(end) = inner.rfind(fence)
+                && inner[end + fence.len()..].trim().is_empty()
+            {
+                text = inner[..end].trim();
+                break;
+            }
+        }
+    }
+    let unwrapped = if let Some(inner) = text.strip_prefix("$$").and_then(|s| s.strip_suffix("$$"))
+        && !has_unescaped_delimiter(inner, "$$")
+    {
+        inner
+    } else if let Some(inner) = text.strip_prefix("\\[").and_then(|s| s.strip_suffix("\\]")) {
+        inner
+    } else if let Some(inner) = text.strip_prefix("\\(").and_then(|s| s.strip_suffix("\\)")) {
+        inner
+    } else if let Some(inner) = text.strip_prefix('$').and_then(|s| s.strip_suffix('$'))
+        && !text.starts_with("$$")
+        && !has_unescaped_delimiter(inner, "$")
+    {
+        inner
+    } else {
+        text
+    };
+    let body = unwrapped.trim();
+    (!body.is_empty()).then(|| body.to_owned())
+}
+
 /// QR preflight, then one streamed model request or local OCR when no model is configured.
 pub async fn run_auto(
     raster: &Raster,
@@ -283,6 +349,17 @@ pub async fn run_auto(
     if !qr.is_empty() {
         return Ok(AutoResult::Qr(qr));
     }
+    run_auto_classify(raster, engine, model, cancel, on_delta).await
+}
+
+/// Run automatic classification and extraction directly, bypassing QR preflight.
+pub async fn run_auto_classify(
+    raster: &Raster,
+    engine: Arc<dyn TextEngine>,
+    model: Result<Option<AutoModel<'_>>, crate::llm::LlmError>,
+    cancel: CancellationToken,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+) -> anyhow::Result<AutoResult> {
     let Some(model) = model? else {
         let prepared = preprocess_text_image(raster, engine.max_dimension())?;
         let mut output = tokio::select! {
@@ -726,4 +803,54 @@ pub fn postprocess_text(text: &str, merge_line_breaks: bool) -> String {
         previous_nonblank = !line.is_empty();
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_formula_body_handles_delimiters_fences_and_empty_input() {
+        assert_eq!(extract_formula_body(""), None);
+        assert_eq!(extract_formula_body("   \n  "), None);
+        assert_eq!(extract_formula_body("$$   $$"), None);
+        assert_eq!(extract_formula_body("$ $"), None);
+        assert_eq!(extract_formula_body("x^2 + y^2"), Some("x^2 + y^2".into()));
+        assert_eq!(extract_formula_body("$E=mc^2$"), Some("E=mc^2".into()));
+        assert_eq!(
+            extract_formula_body("$$\\frac{a}{b}$$"),
+            Some("\\frac{a}{b}".into())
+        );
+        assert_eq!(extract_formula_body("\\[a + b\\]"), Some("a + b".into()));
+        assert_eq!(extract_formula_body("\\(a + b\\)"), Some("a + b".into()));
+        assert_eq!(
+            extract_formula_body("```latex\n$$\\int_0^1 x\\,dx$$\n```"),
+            Some("\\int_0^1 x\\,dx".into())
+        );
+        // Must not corrupt multiple inline math spans.
+        assert_eq!(extract_formula_body("$x$ + $y$"), Some("$x$ + $y$".into()));
+        // Must preserve escaped dollar signs inside a single span.
+        assert_eq!(
+            extract_formula_body("$\\text{price } \\$5$"),
+            Some("\\text{price } \\$5".into())
+        );
+    }
+
+    #[test]
+    fn detect_code_language_reads_fence_info_string() {
+        assert_eq!(
+            detect_code_language("```rust\nfn main() {}\n```"),
+            Some("rust")
+        );
+        assert_eq!(
+            detect_code_language("~~~python\nprint(1)\n~~~"),
+            Some("python")
+        );
+        assert_eq!(
+            detect_code_language("```c++ title=demo\nint x;\n```"),
+            Some("c++")
+        );
+        assert_eq!(detect_code_language("```\nplain\n```"), None);
+        assert_eq!(detect_code_language("no fence here"), None);
+    }
 }

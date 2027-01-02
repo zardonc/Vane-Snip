@@ -69,7 +69,9 @@ pub struct Shell {
     pub(crate) model_temperature_text: String,
     pub(crate) model_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
     pub(crate) model_notice: Option<String>,
+    pub(crate) recognition_notice: Option<String>,
     pub(crate) recognition_name_drafts: std::collections::HashMap<u64, String>,
+    pub(crate) last_recognition_preset_id: u64,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
     _appearance: Subscription,
@@ -114,6 +116,9 @@ impl Shell {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |view, cx| match event {
                         DesktopEvent::Capture => view.request_capture(window, cx),
+                        DesktopEvent::CaptureRecognize => {
+                            view.request_capture_auto_recognize(window, cx)
+                        }
                         DesktopEvent::Fullscreen => {
                             view.request_capture_mode(CaptureMode::Fullscreen, window, cx)
                         }
@@ -165,7 +170,9 @@ impl Shell {
             model_temperature_text: String::new(),
             model_key_input,
             model_notice: None,
+            recognition_notice: None,
             recognition_name_drafts: Default::default(),
+            last_recognition_preset_id: 0,
             model_probe_generation: 0,
             model_probe_cancel: None,
             tray: services.tray,
@@ -262,6 +269,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_capture_with_options(mode, false, window, cx);
+    }
+    pub(crate) fn request_capture_auto_recognize(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_capture_with_options(CaptureMode::Region, true, window, cx);
+    }
+    fn request_capture_with_options(
+        &mut self,
+        mode: CaptureMode,
+        auto_recognize: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture_pending
             || self
                 .active
@@ -283,6 +306,7 @@ impl Shell {
         let main_window = window.window_handle();
         let options = overlay::CaptureOptions {
             mode,
+            auto_recognize,
             cursor,
             preferences: self.settings.current().clone(),
             events: Some(self.tray.sender()),

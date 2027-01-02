@@ -39,6 +39,7 @@ impl Catalog {
             Fullscreen => "key_fullscreen",
             Window => "key_window",
             Settings => "settings",
+            CaptureRecognize => "key_capture_recognize",
             Copy => "copy",
             Save => "save",
             Recognize => "recognize",

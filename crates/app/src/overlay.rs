@@ -30,6 +30,7 @@ gpui::actions!(capture_menu, [ExtractText, DecodeQr, AutoRecognize]);
 #[derive(Clone, Default)]
 pub struct CaptureOptions {
     pub mode: CaptureMode,
+    pub auto_recognize: bool,
     pub cursor: Option<PhysicalPoint>,
     pub preferences: ApplicationSettings,
     pub events: Option<async_channel::Sender<DesktopEvent>>,
@@ -275,6 +276,7 @@ pub struct Overlay {
     locale: Locale,
     catalog: Catalog,
     focus: FocusHandle,
+    preset_choices: Vec<(String, vane_core::recognition::RecognitionMode)>,
 }
 impl Overlay {
     fn new(
@@ -293,6 +295,7 @@ impl Overlay {
             complete_window_capture(&closing_state, window, cx);
             true
         });
+        let preset_choices = crate::recognition::preset_choices(cx, locale);
         Self {
             state,
             background,
@@ -302,6 +305,7 @@ impl Overlay {
             locale,
             catalog: Catalog::bundled(),
             focus,
+            preset_choices,
         }
     }
     fn text(&self, key: &'static str) -> String {
@@ -403,20 +407,36 @@ impl Overlay {
                 Frame::new(result.bounds, result.image.rgba.into())
             });
             let monitor = self.monitor;
+            let handle = window.window_handle();
+            let weak = cx.weak_entity();
             cx.spawn(async move |_, cx| {
                 if let Ok(result) = result.recv().await {
-                    let mut capture = state.borrow_mut();
-                    capture.busy = false;
-                    if !capture.session.has_snapshot() {
-                        return;
-                    }
-                    match result {
-                        Ok(frame) => {
-                            capture.session.select_window_frame(frame);
-                            capture.owner = monitor;
-                            capture.hovered = None;
+                    let should_recognize = {
+                        let mut capture = state.borrow_mut();
+                        capture.busy = false;
+                        if !capture.session.has_snapshot() {
+                            return;
                         }
-                        Err(error) => capture.message = Some(error.to_string()),
+                        match result {
+                            Ok(frame) => {
+                                capture.session.select_window_frame(frame);
+                                capture.owner = monitor;
+                                capture.hovered = None;
+                                capture.options.auto_recognize
+                            }
+                            Err(error) => {
+                                capture.message = Some(error.to_string());
+                                false
+                            }
+                        }
+                    };
+                    if should_recognize {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                view.perform(CaptureAction::Recognize, window, cx)
+                            });
+                        });
+                        return;
                     }
                     cx.update(|cx| cx.refresh_windows());
                 }
@@ -425,11 +445,16 @@ impl Overlay {
             cx.refresh_windows();
             return;
         }
-        {
+        let should_recognize = {
             let mut state = self.state.borrow_mut();
             state.session.drag_to(point);
-            let _ = state.session.finish_drag();
+            let ok = state.session.finish_drag().is_ok();
             state.select_owner(point);
+            ok && state.options.auto_recognize && state.session.is_selected()
+        };
+        if should_recognize {
+            self.perform(CaptureAction::Recognize, window, cx);
+            return;
         }
         cx.refresh_windows();
     }
@@ -876,9 +901,10 @@ impl Render for Overlay {
             if selected && owner == self.monitor && show_menu {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
+                let text_label = self.text("extract_text");
                 let qr_label = self.text("decode_qr");
                 let auto_label = self.text("recognition_auto");
-                let choices = crate::recognition::preset_choices(cx, self.locale);
+                let choices = self.preset_choices.clone();
                 let choice_view = cx.weak_entity();
                 let menu = div()
                     .absolute()
@@ -909,7 +935,7 @@ impl Render for Overlay {
                                     move |menu, _, _| {
                                         let mut menu = menu
                                             .menu(auto_label.clone(), Box::new(AutoRecognize))
-                                            .menu(recognition.clone(), Box::new(ExtractText))
+                                            .menu(text_label.clone(), Box::new(ExtractText))
                                             .menu(qr_label.clone(), Box::new(DecodeQr));
                                         for (label, mode) in &choices {
                                             let view = choice_view.clone();

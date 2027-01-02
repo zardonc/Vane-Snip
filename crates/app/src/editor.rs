@@ -320,6 +320,7 @@ pub struct Editor {
     pub(super) carets: Vec<(usize, Point)>,
     ignore_annotations: bool,
     show_styles: bool,
+    preset_choices: Vec<(String, RecognitionMode)>,
 }
 impl Editor {
     fn new(
@@ -332,8 +333,14 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        crate::recognition::ensure_settings_revision(cx);
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<crate::recognition::RecognitionSettingsChanged>(|view, cx| {
+            view.preset_choices = crate::recognition::preset_choices(cx, view.locale);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
@@ -382,6 +389,7 @@ impl Editor {
             carets: Vec::new(),
             ignore_annotations: false,
             show_styles: false,
+            preset_choices: crate::recognition::preset_choices(cx, locale),
         };
         view.discover_fonts(cx);
         view
@@ -399,6 +407,7 @@ impl Editor {
                 self.preview = preview;
                 self.document = EditorDocument::default();
                 self.locale = locale;
+                self.preset_choices = crate::recognition::preset_choices(cx, locale);
                 self.styles = cx.global::<Editors>().styles.clone();
                 self.selected = None;
                 self.editing = None;
@@ -1205,7 +1214,7 @@ impl Editor {
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
         let recognize_auto = self.text("recognition_auto");
-        let choices = crate::recognition::preset_choices(cx, self.locale);
+        let choices = self.preset_choices.clone();
         DropdownButton::new("editor-recognition-dropdown")
             .button(
                 pill(

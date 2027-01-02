@@ -1,5 +1,5 @@
 //! Independent ephemeral recognition windows; entry point also accepts sanitized editor rasters.
-use crate::{shell::pill, windows_ocr::WindowsOcr};
+use crate::{shell::pill, windows_ocr::active_text_engine};
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Entity, Global, Task, WeakEntity, Window, div,
     prelude::*, px, rgb,
@@ -10,7 +10,9 @@ use gpui_kit::component::{
     spinner::Spinner,
     text::TextView,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+#[cfg(test)]
+use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc};
 use vane_core::{
     i18n::{Catalog, Locale},
     ports::Raster,
@@ -379,7 +381,7 @@ impl ResultWindow {
         self.copied = false;
         let id = request.id();
         let input_request = self.input_request;
-        let receiver = self.background.dispatch(request.run(Arc::new(WindowsOcr)));
+        let receiver = self.background.dispatch(request.run(active_text_engine()));
         #[cfg(test)]
         {
             // GPUI's deterministic scheduler forbids a real Tokio worker waking its local task.

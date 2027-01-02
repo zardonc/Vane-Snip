@@ -1,5 +1,5 @@
 {
-  "capture": "Capture", "open": "Open Vane-Snip", "quit": "Quit",
+  "capture": "Capture", "open": "Open Vane-Snip", "quit": "Quit", "key_translate": "Screenshot translation",
   "title": "Capture. Make it clear.", "subtitle": "A quiet workspace for your next idea.",
   "start": "Capture now", "offline": "Local & offline", "private": "Your screen stays with you",
   "remote": "AI, when you choose", "ready": "Ready", "loading": "Starting…",

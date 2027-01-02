@@ -26,13 +26,14 @@ use vane_core::{
     theme::{Appearance, Palette},
 };
 
-gpui::actions!(capture_menu, [ExtractText, DecodeQr]);
+gpui::actions!(capture_menu, [ExtractText, DecodeQr, TranslateScreenshot]);
 #[derive(Clone, Default)]
 pub struct CaptureOptions {
     pub mode: CaptureMode,
     pub cursor: Option<PhysicalPoint>,
     pub preferences: ApplicationSettings,
     pub events: Option<async_channel::Sender<DesktopEvent>>,
+    pub translate: bool,
 }
 pub struct CaptureWindows {
     pub session: CaptureSession,
@@ -403,7 +404,8 @@ impl Overlay {
                 Frame::new(result.bounds, result.image.rgba.into())
             });
             let monitor = self.monitor;
-            cx.spawn(async move |_, cx| {
+            let handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
                 if let Ok(result) = result.recv().await {
                     let mut capture = state.borrow_mut();
                     capture.busy = false;
@@ -418,6 +420,15 @@ impl Overlay {
                         }
                         Err(error) => capture.message = Some(error.to_string()),
                     }
+                    let translate = capture.options.translate && capture.session.is_selected();
+                    drop(capture);
+                    if translate {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ =
+                                this.update(cx, |view, cx| view.translate_screenshot(window, cx));
+                        });
+                        return;
+                    }
                     cx.update(|cx| cx.refresh_windows());
                 }
             })
@@ -430,6 +441,10 @@ impl Overlay {
             state.session.drag_to(point);
             let _ = state.session.finish_drag();
             state.select_owner(point);
+        }
+        if self.state.borrow().options.translate && self.state.borrow().session.is_selected() {
+            self.translate_screenshot(window, cx);
+            return;
         }
         cx.refresh_windows();
     }
@@ -500,6 +515,28 @@ impl Overlay {
                 let task = crate::recognition::recognize(
                     raster,
                     mode,
+                    self.background.clone(),
+                    self.locale,
+                    cx,
+                );
+                self.close(window, cx);
+                task.detach_and_log_err(cx);
+            }
+            Err(error) => {
+                self.state.borrow_mut().message = Some(error.to_string());
+                cx.refresh_windows();
+            }
+        }
+    }
+    fn translate_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let raster = self.state.borrow().session.crop();
+        match raster {
+            Ok(raster) => {
+                let task = crate::translation::open(
+                    Some(raster),
                     self.background.clone(),
                     self.locale,
                     cx,
@@ -682,6 +719,9 @@ impl Render for Overlay {
             .on_action(cx.listener(|v, _: &DecodeQr, w, cx| {
                 v.recognize(vane_core::recognition::RecognitionMode::Qr, w, cx)
             }))
+            .on_action(
+                cx.listener(|v, _: &TranslateScreenshot, w, cx| v.translate_screenshot(w, cx)),
+            )
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let modifiers = vane_core::hotkeys::KeyModifiers {
@@ -873,6 +913,11 @@ impl Render for Overlay {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
                 let qr_label = self.text("decode_qr");
+                let translate_label = if self.locale == Locale::Chinese {
+                    "截图翻译"
+                } else {
+                    "Translate screenshot"
+                };
                 let menu = div()
                     .absolute()
                     .left(px((menu_rect.x - self.monitor.x) as f32 / scale))
@@ -902,6 +947,7 @@ impl Render for Overlay {
                                     move |menu, _, _| {
                                         menu.menu(recognition.clone(), Box::new(ExtractText))
                                             .menu(qr_label.clone(), Box::new(DecodeQr))
+                                            .menu(translate_label, Box::new(TranslateScreenshot))
                                     },
                                 ),
                         ),

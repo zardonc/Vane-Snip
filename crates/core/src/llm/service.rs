@@ -36,6 +36,14 @@ impl<'a> ModelService<'a> {
     }
 
     pub fn resolve(&self, slot: TaskSlot) -> Result<ResolvedModel, LlmError> {
+        self.resolve_slot_with_factory(slot, Self::provider)
+    }
+
+    fn resolve_slot_with_factory(
+        &self,
+        slot: TaskSlot,
+        make_provider: impl FnOnce(&ModelProfile, String) -> Box<dyn LlmProvider>,
+    ) -> Result<ResolvedModel, LlmError> {
         let routes = self
             .database
             .model_routes()
@@ -46,7 +54,11 @@ impl<'a> ModelService<'a> {
             TaskSlot::Question => routes.question_route(),
         }
         .ok_or(LlmError::Unconfigured)?;
-        self.resolve_profile(&route.profile_id, route.model_override.as_deref())
+        self.resolve_with_factory(
+            &route.profile_id,
+            route.model_override.as_deref(),
+            make_provider,
+        )
     }
 
     pub fn resolve_profile(
@@ -167,6 +179,14 @@ mod tests {
                 profile.base_url = format!("https://example.com{path}");
             }
             db.save_model_profile(&profile).unwrap();
+            db.save_model_routes(&crate::config::ModelRoutes {
+                translation: Some(crate::config::ModelRoute {
+                    profile_id: profile.id.clone(),
+                    model_override: Some("slot-model".into()),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
             let service = ModelService::new(&db, &credentials);
             if protocol != ModelProtocol::OpenAiCompatible {
                 assert!(matches!(
@@ -176,9 +196,9 @@ mod tests {
                 credentials.write(&profile.id, b"fixture-key").unwrap();
             }
             let resolved = if protocol == ModelProtocol::OpenAiCompatible {
-                service.resolve_profile(&profile.id, None)
+                service.resolve(TaskSlot::Translation)
             } else {
-                service.resolve_with_factory(&profile.id, None, |saved, key| {
+                service.resolve_slot_with_factory(TaskSlot::Translation, |saved, key| {
                     let mut transport = saved.clone();
                     // Swap only the origin for the fixture, retaining the persisted path.
                     let saved_url = reqwest::Url::parse(&saved.base_url).unwrap();
@@ -225,6 +245,7 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frame}", frame.len()).as_bytes()).await.unwrap();
                 String::from_utf8(request).unwrap()
             });
+            assert_eq!(resolved.model, "slot-model");
             let request = LlmRequest {
                 model: resolved.model,
                 messages: vec![LlmMessage::user_parts(vec![
@@ -286,7 +307,7 @@ mod tests {
                 ModelProtocol::Gemini => {
                     assert!(
                         head.starts_with(&format!(
-                            "post {prefix}/v1beta/models/model:streamgeneratecontent?alt=sse "
+                            "post {prefix}/v1beta/models/slot-model:streamgeneratecontent?alt=sse "
                         )),
                         "{head}"
                     );

@@ -15,6 +15,43 @@ pub enum FullscreenOutput {
     Copy,
     Save,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TranslationChannel {
+    #[default]
+    Google,
+    Microsoft,
+    Model,
+    DeepLFree,
+    DeepLPro,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenshotTranslationMode {
+    #[default]
+    Ocr,
+    Vision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslationSettings {
+    pub channel: TranslationChannel,
+    pub source: String,
+    pub target: String,
+    pub alternate_target: String,
+    pub screenshot_mode: ScreenshotTranslationMode,
+}
+impl Default for TranslationSettings {
+    fn default() -> Self {
+        Self {
+            channel: TranslationChannel::Google,
+            source: "auto".into(),
+            target: "zh-CN".into(),
+            alternate_target: "en".into(),
+            screenshot_mode: ScreenshotTranslationMode::Ocr,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     pub action: ShortcutAction,
@@ -27,6 +64,7 @@ pub struct ApplicationSettings {
     pub fullscreen_output: FullscreenOutput,
     pub save_directory: Option<std::path::PathBuf>,
     pub bindings: Vec<Binding>,
+    pub translation: TranslationSettings,
 }
 impl ApplicationSettings {
     pub fn binding(&self, action: ShortcutAction) -> Option<Shortcut> {
@@ -63,6 +101,19 @@ impl SettingsService {
     }
     pub fn database(&self) -> &SettingsDatabase {
         &self.database
+    }
+    pub fn save_translation(&mut self, translation: TranslationSettings) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            crate::translation::valid_language(&translation.source, true)
+                && crate::translation::valid_language(&translation.target, false)
+                && crate::translation::valid_language(&translation.alternate_target, false),
+            "Invalid translation language"
+        );
+        let mut next = self.current.clone();
+        next.translation = translation;
+        self.database.save_application(&next)?;
+        self.current = next;
+        Ok(())
     }
     pub fn save_directory(&mut self, directory: std::path::PathBuf) -> anyhow::Result<()> {
         if !directory.is_absolute() {

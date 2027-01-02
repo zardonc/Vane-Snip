@@ -259,6 +259,165 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     }));
 
     let mut groups = Vec::new();
+    let get_alternate = cx.weak_entity();
+    let set_alternate = cx.weak_entity();
+    let alternate_options = ["zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "ru"]
+        .into_iter()
+        .map(|s| (s.into(), s.into()))
+        .collect();
+    groups.push(
+        SettingGroup::new()
+            .title(label(locale, "翻译", "Translation"))
+            .item(SettingItem::new(
+                label(locale, "第二常用目标语种", "Alternate target language"),
+                SettingField::dropdown(
+                    alternate_options,
+                    move |cx| {
+                        get_alternate
+                            .read_with(cx, |view, _| {
+                                view.settings
+                                    .current()
+                                    .translation
+                                    .alternate_target
+                                    .clone()
+                                    .into()
+                            })
+                            .unwrap_or_else(|_| "en".into())
+                    },
+                    move |value: gpui::SharedString, cx| {
+                        let _ = set_alternate.update(cx, |view, cx| {
+                            let mut settings = view.settings.current().translation.clone();
+                            settings.alternate_target = value.to_string();
+                            view.model_notice = view
+                                .settings
+                                .save_translation(settings)
+                                .err()
+                                .map(|e| e.to_string());
+                            cx.notify();
+                        });
+                    },
+                ),
+            )),
+    );
+    let get_mode = cx.weak_entity();
+    let set_mode = cx.weak_entity();
+    groups.push(SettingGroup::new().item(SettingItem::new(
+        label(locale, "截图翻译模式", "Screenshot translation mode"),
+        SettingField::dropdown(
+            vec![
+                (
+                    "ocr".into(),
+                    label(locale, "OCR 后翻译", "OCR then translate").into(),
+                ),
+                (
+                    "vision".into(),
+                    label(locale, "视觉模型直译", "Vision model").into(),
+                ),
+            ],
+            move |cx| {
+                get_mode
+                    .read_with(cx, |view, _| {
+                        match view.settings.current().translation.screenshot_mode {
+                            vane_core::settings::ScreenshotTranslationMode::Ocr => "ocr".into(),
+                            vane_core::settings::ScreenshotTranslationMode::Vision => {
+                                "vision".into()
+                            }
+                        }
+                    })
+                    .unwrap_or_else(|_| "ocr".into())
+            },
+            move |value: gpui::SharedString, cx| {
+                let _ = set_mode.update(cx, |view, cx| {
+                    let mut settings = view.settings.current().translation.clone();
+                    settings.screenshot_mode = if value.as_ref() == "vision" {
+                        vane_core::settings::ScreenshotTranslationMode::Vision
+                    } else {
+                        vane_core::settings::ScreenshotTranslationMode::Ocr
+                    };
+                    view.model_notice = view
+                        .settings
+                        .save_translation(settings)
+                        .err()
+                        .map(|e| e.to_string());
+                    cx.notify();
+                });
+            },
+        ),
+    )));
+    let deepl_status =
+        vane_core::translation::deepl_credentials(view.settings.database().directory())
+            .map(|store| store.status("deepl"))
+            .unwrap_or(CredentialStatus::Unreadable);
+    let deepl_input = view.deepl_key_input.clone();
+    let weak_deepl = cx.weak_entity();
+    groups.push(
+        SettingGroup::new()
+            .title("DeepL")
+            .items(vec![SettingItem::render(move |_, _, cx| {
+                let save = weak_deepl.clone();
+                let clear = weak_deepl.clone();
+                let status = match deepl_status {
+                    CredentialStatus::Configured => label(locale, "密钥已配置", "Key configured"),
+                    CredentialStatus::Missing => label(locale, "密钥缺失", "Key missing"),
+                    CredentialStatus::Unreadable => label(locale, "密钥不可读取", "Key unreadable"),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(status)
+                    .child(Input::new(&deepl_input).aria_label("DeepL API key"))
+                    .child(
+                        pill(
+                            "save-deepl",
+                            label(locale, "保存", "Save"),
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = save.update(cx, |view, cx| {
+                                let secret = zeroize::Zeroizing::new(
+                                    view.deepl_key_input.read(cx).value().to_string(),
+                                );
+                                let result = vane_core::translation::deepl_credentials(
+                                    view.settings.database().directory(),
+                                )
+                                .and_then(|store| store.write("deepl", secret.as_bytes()));
+                                view.model_notice = Some(match result {
+                                    Ok(()) => label(locale, "密钥已保存", "Key saved").into(),
+                                    Err(error) => error,
+                                });
+                                view.deepl_key_input
+                                    .update(cx, |v, cx| v.set_value("", window, cx));
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .child(
+                        pill(
+                            "clear-deepl",
+                            label(locale, "清除", "Clear"),
+                            false,
+                            palette,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = clear.update(cx, |view, cx| {
+                                let result = vane_core::translation::deepl_credentials(
+                                    view.settings.database().directory(),
+                                )
+                                .and_then(|store| store.clear("deepl"));
+                                view.model_notice = Some(match result {
+                                    Ok(()) => label(locale, "密钥已清除", "Key cleared").into(),
+                                    Err(error) => error,
+                                });
+                                cx.notify();
+                            });
+                        }),
+                    )
+            })]),
+    );
     let mut routes = Vec::new();
     for (slot, zh, en, index) in [
         (TaskSlot::Translation, "文本翻译", "Text translation", 0),

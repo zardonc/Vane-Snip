@@ -38,6 +38,7 @@ impl Catalog {
             Region => "key_region",
             Fullscreen => "key_fullscreen",
             Window => "key_window",
+            Translate => "key_translate",
             Settings => "settings",
             Copy => "copy",
             Save => "save",

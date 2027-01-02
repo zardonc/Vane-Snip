@@ -292,6 +292,7 @@ enum ExportAction {
     Copy,
     Save,
     Recognize(RecognitionMode),
+    Translate,
 }
 pub struct Editor {
     id: u64,
@@ -758,12 +759,14 @@ impl Editor {
         } else {
             None
         };
+        let translation_request =
+            matches!(action, ExportAction::Translate).then(|| crate::translation::begin_input(cx));
         self.finish_text(window, cx);
         if let Some(drag) = self.drag.take() {
             native::release_mouse();
             self.document.commit(drag.before);
         }
-        let owner = if matches!(action, ExportAction::Recognize(_)) {
+        let owner = if matches!(action, ExportAction::Recognize(_) | ExportAction::Translate) {
             0
         } else {
             match native::hwnd(window) {
@@ -779,7 +782,8 @@ impl Editor {
         let source = self.source.clone();
         let scene = self.document.scene.clone();
         let renderer = self.renderer.clone();
-        let visible = !matches!(action, ExportAction::Recognize(_)) || !self.ignore_annotations;
+        let visible = !matches!(action, ExportAction::Recognize(_) | ExportAction::Translate)
+            || !self.ignore_annotations;
         let replace_prompt = self.text("replace_image");
         let result = self.background.dispatch(async move {
             let raster = renderer
@@ -798,6 +802,7 @@ impl Editor {
                     Ok(None)
                 }
                 ExportAction::Recognize(_) => Ok(Some(raster)),
+                ExportAction::Translate => Ok(Some(raster)),
             }
         });
         #[cfg(test)]
@@ -817,12 +822,26 @@ impl Editor {
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
                 if request.is_some_and(|request| !crate::recognition::is_current_input(request, cx))
+                    || translation_request
+                        .is_some_and(|request| !crate::translation::is_current_input(request, cx))
                 {
                     cx.notify();
                     return;
                 }
                 match result {
                     Ok(Ok(Some(raster))) => {
+                        if matches!(action, ExportAction::Translate) {
+                            crate::translation::open_input(
+                                translation_request.expect("translation request"),
+                                Some(raster),
+                                view.background.clone(),
+                                view.locale,
+                                cx,
+                            )
+                            .detach_and_log_err(cx);
+                            cx.notify();
+                            return;
+                        }
                         if let (ExportAction::Recognize(mode), Some(request)) = (action, request) {
                             if let Some(hook) = cx.try_global::<RecognitionHook>().map(|h| h.0) {
                                 let task = hook(
@@ -1205,6 +1224,11 @@ impl Editor {
         let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
+        let translate = if self.locale == Locale::Chinese {
+            "截图翻译"
+        } else {
+            "Translate screenshot"
+        };
         let ignore_label = self.text("editor_ignore_annotations");
         DropdownButton::new("editor-recognition-dropdown")
             .button(
@@ -1224,6 +1248,7 @@ impl Editor {
                 let text = menu_weak.clone();
                 let qr = menu_weak.clone();
                 let toggle = menu_weak.clone();
+                let translation = menu_weak.clone();
                 menu.item(
                     PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
                         let _ = text.update(cx, |v, cx| {
@@ -1238,6 +1263,10 @@ impl Editor {
                         });
                     }),
                 )
+                .item(PopupMenuItem::new(translate).on_click(move |_, w, cx| {
+                    let _ =
+                        translation.update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
+                }))
                 .separator()
                 .item(
                     PopupMenuItem::new(ignore_label.clone())
@@ -2932,6 +2961,97 @@ mod tests {
             );
         });
     }
+    #[gpui::test]
+    fn delayed_translate_export_ignores_stale_success_error_and_closed_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = editor_window(cx);
+        let background = view.read_with(cx, |v, _| v.background.clone());
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(crate::translation::TranslationDirectory(
+                directory.path().to_path_buf(),
+            ));
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        let initial = cx.update(|_, cx| {
+            crate::translation::open(None, background.clone(), Locale::English, cx)
+        });
+        cx.run_until_parked();
+        drop(initial);
+        assert_eq!(cx.windows().len(), 2);
+
+        // Start a delayed translate export A, then supersede it with B before A delivers.
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let old_rendered = worker.recv_blocking().unwrap();
+        let newer = cx.update(|_, cx| {
+            crate::translation::open(None, background.clone(), Locale::Chinese, cx)
+        });
+        cx.run_until_parked();
+        drop(newer);
+        sender.try_send(old_rendered).unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(
+            cx.update(|_, cx| crate::translation::latest_locale_for_test(cx)),
+            Some(Locale::Chinese)
+        );
+
+        // Start another delayed translate export, then supersede it and fail A: error is ignored.
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let _worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let _ = cx.update(|_, cx| crate::translation::begin_input(cx));
+        sender
+            .try_send(Err(anyhow::anyhow!("stale translate export failed")))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 2);
+
+        // Closing the reused translation window invalidates a delayed translate export targeting it.
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let rendered = worker.recv_blocking().unwrap();
+        cx.update(|_, cx| {
+            crate::translation::close_all_for_test(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        sender.try_send(rendered).unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
     #[gpui::test]
     fn text_editing_blocks_tool_shortcuts_and_click_sets_caret(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

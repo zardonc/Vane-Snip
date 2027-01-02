@@ -147,4 +147,31 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
     let app = db.load_application().unwrap();
     assert_eq!(app.translation.target, "ja");
     assert_eq!(app.translation.channel, TranslationChannel::DeepLFree);
+
+    // Legacy DB with channel == Model and routes.translation == None must open
+    // TranslationView with Google fallback matching Settings Slot 1.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_db = SettingsDatabase::open(legacy_dir.path()).unwrap();
+    legacy_db
+        .update_application(|app| {
+            app.translation.channel = TranslationChannel::Model;
+            Ok(())
+        })
+        .unwrap();
+    let legacy_path = legacy_dir.path().to_owned();
+    let (legacy_view, legacy_cx) = cx.add_window_view(move |w, cx| {
+        TranslationView::new(
+            legacy_path,
+            Rc::new(Background::new().unwrap()),
+            Locale::English,
+            w,
+            cx,
+        )
+    });
+    legacy_cx.update(|_, cx| {
+        assert_eq!(
+            legacy_view.read(cx).provider.read(cx).selected_value(),
+            Some(&"Google")
+        );
+    });
 }

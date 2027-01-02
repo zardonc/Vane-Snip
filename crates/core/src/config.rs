@@ -340,13 +340,43 @@ impl SettingsDatabase {
             connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let routes = read_model_routes(&transaction)?;
-        if [&routes.translation, &routes.recognition, &routes.question]
+        let mut routes = read_model_routes(&transaction)?;
+        let settings_json: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM application_settings WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let translation_channel = settings_json
+            .map(|value| serde_json::from_str::<crate::settings::ApplicationSettings>(&value))
+            .transpose()?
+            .map(|settings| settings.translation.channel)
+            .unwrap_or_default();
+        let translation_active = translation_channel == crate::settings::TranslationChannel::Model;
+        let used = [&routes.recognition, &routes.question]
             .into_iter()
             .flatten()
             .any(|route| route.profile_id == id)
-        {
+            || (translation_active
+                && routes
+                    .translation
+                    .as_ref()
+                    .is_some_and(|route| route.profile_id == id));
+        if used {
             bail!("model profile is used by a task route");
+        }
+        if !translation_active
+            && routes
+                .translation
+                .as_ref()
+                .is_some_and(|route| route.profile_id == id)
+        {
+            routes.translation = None;
+            transaction.execute(
+                "INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+                [serde_json::to_string(&routes)?],
+            )?;
         }
         transaction.execute("DELETE FROM model_profiles WHERE id=?1", [id])?;
         transaction.commit()?;
@@ -443,6 +473,57 @@ impl SettingsDatabase {
         transaction.commit()?;
         state.application = None;
         Ok(())
+    }
+
+    /// Atomically update translation languages and optionally the active channel
+    /// inside a single Immediate transaction, without erasing an inactive Slot 1
+    /// model binding (so temporary Model -> Google -> Model toggles preserve it).
+    pub fn save_translation_preferences(
+        &self,
+        channel: Option<crate::settings::TranslationChannel>,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<crate::settings::ApplicationSettings> {
+        use crate::settings::{ApplicationSettings, TranslationChannel};
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let transaction = state
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if channel == Some(TranslationChannel::Model) {
+            let routes = read_model_routes(&transaction)?;
+            anyhow::ensure!(
+                routes.translation.is_some(),
+                "translation_model_unconfigured"
+            );
+        }
+        let json: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM application_settings WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut settings: ApplicationSettings = json
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?
+            .unwrap_or_default();
+        settings.translation.alternate_target = crate::translation::resolve_alternate_target(
+            to,
+            &settings.translation.target,
+            &settings.translation.alternate_target,
+        );
+        settings.translation.source = from.into();
+        settings.translation.target = to.into();
+        if let Some(channel) = channel {
+            settings.translation.channel = channel;
+        }
+        transaction.execute(
+            "INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&settings)?],
+        )?;
+        transaction.commit()?;
+        state.application = None;
+        Ok(settings)
     }
 }
 

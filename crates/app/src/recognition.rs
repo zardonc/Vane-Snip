@@ -139,6 +139,99 @@ fn remember_mode(mode: RecognitionMode, cx: &App) {
     }
 }
 
+fn dark_code_highlights(
+    block: &gpui_kit::base::text::CodeBlock,
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    use std::sync::LazyLock;
+    use syntect::{
+        parsing::{ParseState, ScopeStack, SyntaxSet},
+        util::LinesWithEndings,
+    };
+    static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+    let Some(lang) = block.lang() else {
+        return Vec::new();
+    };
+    let syntax = SYNTAXES
+        .find_syntax_by_token(lang.as_ref())
+        .or_else(|| SYNTAXES.find_syntax_by_extension(lang.as_ref()));
+    let Some(syntax) = syntax else {
+        return Vec::new();
+    };
+    let mut state = ParseState::new(syntax);
+    let mut stack = ScopeStack::new();
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+    let source = block.code();
+    for line in LinesWithEndings::from(source.as_ref()) {
+        if line.len() > 10_000 {
+            offset += line.len();
+            continue;
+        }
+        let Ok(ops) = state.parse_line(line, &SYNTAXES) else {
+            offset += line.len();
+            continue;
+        };
+        let mut cursor = 0usize;
+        for (at, op) in ops {
+            let at = at.min(line.len());
+            if at > cursor
+                && let Some(color) = dark_scope_color(&stack)
+            {
+                spans.push((
+                    (offset + cursor)..(offset + at),
+                    gpui::HighlightStyle {
+                        color: Some(rgb(color).into()),
+                        ..Default::default()
+                    },
+                ));
+            }
+            let _ = stack.apply(&op);
+            cursor = at;
+        }
+        if line.len() > cursor
+            && let Some(color) = dark_scope_color(&stack)
+        {
+            spans.push((
+                (offset + cursor)..(offset + line.len()),
+                gpui::HighlightStyle {
+                    color: Some(rgb(color).into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        offset += line.len();
+    }
+    spans
+}
+
+fn dark_scope_color(stack: &syntect::parsing::ScopeStack) -> Option<u32> {
+    for scope in stack.as_slice().iter().rev() {
+        let name = scope.build_string();
+        if name.starts_with("comment") {
+            return Some(0x8b949e);
+        }
+        if name.starts_with("string") {
+            return Some(0xa5d6ff);
+        }
+        if name.starts_with("keyword") || name.starts_with("storage") {
+            return Some(0xff7b72);
+        }
+        if name.starts_with("constant.numeric") || name.starts_with("constant.language") {
+            return Some(0x79c0ff);
+        }
+        if name.starts_with("entity.name.function") || name.starts_with("support.function") {
+            return Some(0xd2a8ff);
+        }
+        if name.starts_with("entity.name.type")
+            || name.starts_with("support.type")
+            || name.starts_with("entity.name.struct")
+        {
+            return Some(0xffa657);
+        }
+    }
+    None
+}
+
 pub(crate) fn model_error_message(error: &vane_core::llm::LlmError, locale: Locale) -> String {
     use vane_core::llm::LlmError;
     let key = match error {
@@ -1173,14 +1266,37 @@ impl Render for ResultWindow {
                                 .when(self.detected_type == Some(RecognizedType::Table), |v| {
                                     v.bg(rgb(p.canvas))
                                 })
-                                .child(
-                                    // Rely on gpui-base's inherit_text_color so prose, headings,
-                                    // unfenced code, fenced blocks, borders, and language badges
-                                    // all adapt to the dark code stage even in Light mode.
+                                .child(if code {
+                                    let mut code_block = gpui::StyleRefinement::default()
+                                        .bg(rgb(0x1f2329))
+                                        .text_color(rgb(vane_core::theme::CODE_STAGE_INK));
+                                    code_block.corner_radii.top_left = Some(px(12.).into());
+                                    code_block.corner_radii.top_right = Some(px(12.).into());
+                                    code_block.corner_radii.bottom_left = Some(px(12.).into());
+                                    code_block.corner_radii.bottom_right = Some(px(12.).into());
+                                    let style = gpui_kit::base::TextViewStyle::default()
+                                        .with_foreground(
+                                            rgb(vane_core::theme::CODE_STAGE_INK).into(),
+                                        )
+                                        .with_muted_foreground(rgb(0x9aa2ac).into())
+                                        .with_code_background(rgb(0x1f2329).into())
+                                        .with_border(rgb(0x2d323b).into())
+                                        .with_code_block(code_block)
+                                        .with_dark(true);
+                                    gpui_kit::base::TextView::markdown(
+                                        "recognized-ai",
+                                        output.text.clone(),
+                                    )
+                                    .style(style)
+                                    .code_block_highlighter(dark_code_highlights)
+                                    .selectable(true)
+                                    .into_any_element()
+                                } else {
                                     TextView::markdown("recognized-ai", output.text.clone())
                                         .selectable(true)
-                                        .on_link_click(|_, _, _, _| {}),
-                                ),
+                                        .on_link_click(|_, _, _, _| {})
+                                        .into_any_element()
+                                }),
                         ),
                 );
             } else if output.mode == RecognitionMode::Text {
@@ -2147,6 +2263,19 @@ mod tests {
             );
             assert!(!zh.is_empty() && !zh.contains("翻译"), "{error:?}: {zh}");
         }
+    }
+
+    #[test]
+    fn dark_code_highlights_colors_rust_syntax() {
+        let block = gpui_kit::base::text::CodeBlock::from_code(
+            "// comment\nfn main() { let s = \"hi\"; }\n".to_owned(),
+            Some("rust".to_owned()),
+        );
+        let spans = dark_code_highlights(&block);
+        assert!(
+            spans.len() >= 3,
+            "expected syntect highlight spans for rust code, got {spans:?}"
+        );
     }
 }
 

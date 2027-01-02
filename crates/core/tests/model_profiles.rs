@@ -129,6 +129,22 @@ fn switching_translation_slot_away_from_model_unlocks_profile_deletion() {
         Some("custom-model")
     );
     assert!(db.delete_model_profile("slot-one").is_err());
+    // Inactive Slot 1 binding (e.g. switched temporarily in TranslationView)
+    // must not block profile deletion in Settings.
+    db.update_application(|app| {
+        app.translation.channel = TranslationChannel::Google;
+        Ok(())
+    })
+    .unwrap();
+    db.delete_model_profile("slot-one").unwrap();
+    assert!(db.model_routes().unwrap().translation.is_none());
+    assert!(db.model_profiles().unwrap().is_empty());
+
+    // Re-create and verify explicit Settings Slot 1 switch also clears it.
+    db.save_model_profile(&profile).unwrap();
+    db.select_translation_route(TranslationChannel::Model, Some("slot-one"))
+        .unwrap();
+    assert!(db.delete_model_profile("slot-one").is_err());
     db.select_translation_route(TranslationChannel::Google, None)
         .unwrap();
     assert!(db.model_routes().unwrap().translation.is_none());

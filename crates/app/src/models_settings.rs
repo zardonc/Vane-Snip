@@ -3,7 +3,6 @@ use crate::shell::{Shell, pill};
 use gpui::{Context, Window, div, prelude::*, rgb};
 use gpui_kit::component::{
     button::Button,
-    input::Input,
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
 };
 use vane_core::{
@@ -47,27 +46,68 @@ fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
 }
 
 pub(crate) fn key_input(
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<Shell>,
-) -> gpui::Entity<gpui_kit::component::input::InputState> {
-    use gpui_kit::component::input::{InputEvent, InputState};
-    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
-    cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
-        if input == view.model_key_input && matches!(event, InputEvent::Change) {
-            cancel_probe(view);
-            cx.notify();
-        }
-    })
+) -> gpui::Entity<crate::secret_input::SecretInput> {
+    let input = cx.new(crate::secret_input::SecretInput::new);
+    cx.subscribe(
+        &input,
+        |view, input, _: &crate::secret_input::Change, cx| {
+            if input == view.model_key_input {
+                cancel_probe(view);
+                cx.notify();
+            }
+        },
+    )
     .detach();
     input
 }
 
-fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+pub(crate) fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     view.model_key_input
-        .update(cx, |input, cx| input.set_value("", window, cx));
-    view.model_key_input = key_input(window, cx);
+        .update(cx, |input, cx| input.clear(window, cx));
 }
 
+fn spawn_probe_completion(
+    view: &mut Shell,
+    rx: async_channel::Receiver<Result<probe::ProbeResult, vane_core::llm::LlmError>>,
+    vision: bool,
+    locale: Locale,
+    generation: u64,
+    cx: &mut Context<Shell>,
+) {
+    view.model_probe_notice = Some(label(locale, "测试中…", "Testing…").into());
+    cx.spawn(async move |this, cx| {
+        if let Ok(result) = rx.recv().await {
+            let _ = this.update(cx, |view, cx| {
+                if view.model_probe_generation == generation {
+                    view.model_probe_cancel = None;
+                    view.model_probe_notice = Some(match result {
+                        Ok(result) => format!(
+                            "{} · {} ms · {}",
+                            if result.passed && vision {
+                                label(
+                                    locale,
+                                    "视觉探测通过（并非能力保证）",
+                                    "Vision check passed (not proof of capability)",
+                                )
+                            } else if result.passed {
+                                "OK"
+                            } else {
+                                label(locale, "未通过", "Failed")
+                            },
+                            result.elapsed.as_millis(),
+                            result.response
+                        ),
+                        Err(error) => error.to_string(),
+                    });
+                    cx.notify();
+                }
+            });
+        }
+    })
+    .detach();
+}
 pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> SettingPage {
     let locale = view.locale();
     let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
@@ -493,6 +533,9 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             )
             .id("model-protocol"),
         );
+        let key_label = label(locale, "API 密钥", "API key");
+        view.model_key_input
+            .update(cx, |input, _| input.set_aria_label(key_label));
         let key_input = view.model_key_input.clone();
         let weak = cx.weak_entity();
         fields.push(SettingItem::render(move |_, _, cx| {
@@ -502,7 +545,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .flex()
                 .w_full()
                 .gap_2()
-                .child(Input::new(&key_input).aria_label(label(locale, "API 密钥", "API key")))
+                .child(key_input.clone())
                 .child(
                     pill(
                         "save-model-key",
@@ -514,9 +557,6 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |view, cx| {
                             cancel_probe(view);
-                            let key = zeroize::Zeroizing::new(
-                                view.model_key_input.read(cx).text().to_string(),
-                            );
                             let result = view
                                 .model_draft
                                 .as_ref()
@@ -527,9 +567,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                     if !saved.as_ref().is_some_and(|saved| saved.protocol == p.protocol) {
                                         return Err(label(locale, "请先保存当前协议的档案", "Save the profile with this protocol before updating its key").into());
                                     }
-                                    credentials(view)?.write(&p.id, key.as_bytes())
+                                    credentials(view)?.write(
+                                        &p.id,
+                                        view.model_key_input.read(cx).value().as_bytes(),
+                                    )
                                 });
-                            drop(key);
                             reset_key_input(view, window, cx);
                             view.model_notice = Some(result.err().unwrap_or_else(|| {
                                 label(locale, "密钥已更新", "Key updated").into()
@@ -655,7 +697,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                         .into_iter().find(|p| p.id == draft.id).ok_or(label(locale, "请先保存档案", "Save the profile before testing"))?;
                                     let timeout = view.model_timeout_text.parse::<u64>().ok();
                                     let temperature = if view.model_temperature_text.trim().is_empty() { Some(None) } else { view.model_temperature_text.parse::<f32>().ok().map(Some) };
-                                    if &saved != draft || timeout != Some(saved.timeout_seconds) || temperature != Some(saved.temperature) || view.model_key_input.read(cx).text().bytes().next().is_some() {
+                                    if &saved != draft || timeout != Some(saved.timeout_seconds) || temperature != Some(saved.temperature) || !view.model_key_input.read(cx).value().is_empty() {
                                         return Err(label(locale, "请先保存档案并更新或清除输入的密钥", "Save the profile and update or clear the entered key before testing"));
                                     }
                                     let store =
@@ -677,38 +719,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                             )
                                             .await
                                         });
-                                        view.model_probe_notice =
-                                            Some(label(locale, "测试中…", "Testing…").into());
-                                        cx.spawn(async move |this, cx| {
-                                            if let Ok(result) = rx.recv().await {
-                                                let _ = this.update(cx, |view, cx| {
-                                                    if view.model_probe_generation == generation {
-                                                        view.model_probe_cancel = None;
-                                                        view.model_probe_notice = Some(match result {
-                                                            Ok(result) => format!(
-                                                                "{} · {} ms · {}",
-                                                                if result.passed && vision {
-                                                                    label(locale, "视觉探测通过（并非能力保证）", "Vision check passed (not proof of capability)")
-                                                                } else if result.passed {
-                                                                    "OK"
-                                                                } else {
-                                                                    label(
-                                                                        locale,
-                                                                        "未通过",
-                                                                        "Failed",
-                                                                    )
-                                                                },
-                                                                result.elapsed.as_millis(),
-                                                                result.response
-                                                            ),
-                                                            Err(error) => error.to_string(),
-                                                        });
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            }
-                                        })
-                                        .detach();
+                                        spawn_probe_completion(
+                                            view,
+                                            rx,
+                                            vision,
+                                            locale,
+                                            generation,
+                                            cx,
+                                        );
                                     }
                                     Err(error) => view.model_notice = Some(error.into()),
                                 }
@@ -1021,6 +1039,387 @@ mod tests {
         assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > retained.0));
         assert!(cx.update(|_, cx| retained.1.read(cx).value().is_empty()));
         assert!(cx.update(|_, cx| view.read(cx).model_draft.is_none()));
+    }
+
+    fn test_shell(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Shell>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let root = tempfile::tempdir().unwrap();
+        let database = SettingsDatabase::open(root.path()).unwrap();
+        let settings = SettingsService::new(database).unwrap();
+        let (tray, events) = crate::desktop::DesktopTray::new(Locale::English).unwrap();
+        let services = crate::shell::ShellServices {
+            background: std::rc::Rc::new(vane_core::runtime::Background::new().unwrap()),
+            settings,
+            preferences: Preferences {
+                language: LocalePreference::English,
+                ..Default::default()
+            },
+            tray,
+            events,
+        };
+        let (view, cx) = cx.add_window_view(move |window, cx| Shell::new(services, window, cx));
+        cx.simulate_resize(gpui::size(px(1200.), px(1800.)));
+        cx.run_until_parked();
+        (root, view, cx)
+    }
+
+    fn open_models_page(cx: &mut gpui::VisualTestContext) {
+        let page = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Models and services"))
+                .expect("model settings page")
+        });
+        cx.simulate_click(page.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn secret_key_input_clears_on_page_exit_and_window_hide(cx: &mut gpui::TestAppContext) {
+        let (_root, view, cx) = test_shell(cx);
+        open_models_page(cx);
+        let add = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Add model"))
+                .expect("add model")
+        });
+        cx.simulate_click(add.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
+                .expect("password input")
+        });
+        assert_eq!(key.label(), Some("API key"));
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("secret-before-page-exit");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().to_string()),
+            "secret-before-page-exit"
+        );
+
+        // Leaving Models settings page clears the secret buffer.
+        let capture = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Capture"))
+                .expect("capture settings page")
+        });
+        cx.simulate_click(capture.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
+
+        // Re-enter Models page, enter a secret, and verify window close/hide clears it.
+        open_models_page(cx);
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
+                .expect("password input")
+        });
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("secret-before-hide");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().to_string()),
+            "secret-before-hide"
+        );
+        // Simulate window close (which hides to tray instead of quitting).
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
+    }
+
+    #[gpui::test]
+    fn late_probe_response_after_credential_or_profile_edit_is_ignored(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_root, view, cx) = test_shell(cx);
+        open_models_page(cx);
+        let add = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Add model"))
+                .expect("add model")
+        });
+        cx.simulate_click(add.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let ok = || {
+            Ok(probe::ProbeResult {
+                elapsed: std::time::Duration::from_millis(25),
+                response: "LATE_OK".into(),
+                passed: true,
+            })
+        };
+
+        // 1. Late Ok response after credential input edit must not overwrite state.
+        let (tx1, rx1) = async_channel::bounded(1);
+        let token1 = tokio_util::sync::CancellationToken::new();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                cancel_probe(view);
+                view.model_notice = Some("Profile saved".into());
+                view.model_probe_cancel = Some(token1.clone());
+                let generation = view.model_probe_generation;
+                spawn_probe_completion(view, rx1, false, Locale::English, generation, cx);
+            });
+        });
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
+                .expect("password input")
+        });
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("new-secret");
+        cx.run_until_parked();
+        assert!(token1.is_cancelled());
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        tx1.try_send(ok()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_notice.clone())
+                .as_deref(),
+            Some("Profile saved")
+        );
+
+        // 2. Late Ok response after profile switch (Add model) must not overwrite state.
+        let (tx2, rx2) = async_channel::bounded(1);
+        let token2 = tokio_util::sync::CancellationToken::new();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                cancel_probe(view);
+                view.model_probe_cancel = Some(token2.clone());
+                let generation = view.model_probe_generation;
+                spawn_probe_completion(view, rx2, false, Locale::English, generation, cx);
+            });
+        });
+        let add = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Add model"))
+                .expect("add model")
+        });
+        cx.simulate_click(add.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(token2.is_cancelled());
+        tx2.try_send(ok()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+
+        // 3. Late Ok response from an older probe must not overwrite a newer active probe.
+        let (tx_old, rx_old) = async_channel::bounded(1);
+        let (tx_new, rx_new) = async_channel::bounded(1);
+        let token_old = tokio_util::sync::CancellationToken::new();
+        let token_new = tokio_util::sync::CancellationToken::new();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                cancel_probe(view);
+                view.model_probe_cancel = Some(token_old.clone());
+                let gen_old = view.model_probe_generation;
+                spawn_probe_completion(view, rx_old, false, Locale::English, gen_old, cx);
+
+                cancel_probe(view);
+                view.model_probe_cancel = Some(token_new.clone());
+                let gen_new = view.model_probe_generation;
+                spawn_probe_completion(view, rx_new, false, Locale::English, gen_new, cx);
+            });
+        });
+        assert!(token_old.is_cancelled());
+        assert!(!token_new.is_cancelled());
+        tx_old.try_send(ok()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_probe_notice.clone())
+                .as_deref(),
+            Some("Testing…")
+        );
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_some()));
+
+        // 4. Current-generation response updates model_probe_notice normally.
+        tx_new
+            .try_send(Ok(probe::ProbeResult {
+                elapsed: std::time::Duration::from_millis(12),
+                response: "OK".into(),
+                passed: true,
+            }))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .model_probe_notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("OK · ") && n.ends_with(" · OK"))
+        }));
+    }
+
+    #[gpui::test]
+    fn real_delayed_http_probe_cannot_overwrite_after_credential_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (root, view, cx) = test_shell(cx);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server = std::thread::spawn(move || {
+            rt.block_on(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(end) = req.windows(4).position(|x| x == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..end]);
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .and_then(|v| v.parse().ok())
+                            })
+                            .unwrap_or(0);
+                        if req.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let _ = arrived_tx.send(());
+                let _ = release_rx.await;
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        });
+
+        let profile = ModelProfile {
+            id: "delayed-probe-profile".into(),
+            name: "Delayed".into(),
+            protocol: ModelProtocol::OpenAiCompatible,
+            base_url,
+            default_model: "local-model".into(),
+            timeout_seconds: 10,
+            temperature: None,
+        };
+        let db = SettingsDatabase::open(root.path()).unwrap();
+        db.save_model_profile(&profile).unwrap();
+        let store = WindowsCredentials::new(root.path()).unwrap();
+        let resolved = ModelService::new(&db, &store)
+            .resolve_profile(&profile.id, None)
+            .unwrap();
+
+        open_models_page(cx);
+        let edit = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Edit"))
+                .expect("edit profile")
+        });
+        cx.simulate_click(edit.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+
+        // Register the UI probe completion task and run a real HTTP probe on a worker thread.
+        let (tx, rx) = async_channel::bounded(1);
+        let ui_cancel = tokio_util::sync::CancellationToken::new();
+        let generation = cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                cancel_probe(view);
+                view.model_notice = Some("Profile saved".into());
+                view.model_probe_cancel = Some(ui_cancel.clone());
+                let generation = view.model_probe_generation;
+                spawn_probe_completion(view, rx, false, Locale::English, generation, cx);
+                generation
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_probe_notice.clone())
+                .as_deref(),
+            Some("Testing…")
+        );
+
+        // Run the real provider probe with a separate token to simulate a response completing
+        // right as the user edits the credential (losing the cancellation race).
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let probe_worker = std::thread::spawn(move || {
+            let probe_rt = tokio::runtime::Runtime::new().unwrap();
+            let result = probe_rt.block_on(probe::run(
+                &*resolved.provider,
+                &resolved.model,
+                false,
+                tokio_util::sync::CancellationToken::new(),
+            ));
+            let _ = result_tx.send(result);
+        });
+
+        // Wait until the real HTTP request reaches the loopback server.
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("probe request reached loopback server");
+
+        // Now edit the API key while the real probe is in flight.
+        let key = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
+                .expect("password input")
+        });
+        cx.simulate_click(key.bounds().center(), Modifiers::default());
+        cx.simulate_input("edited-mid-flight");
+        cx.run_until_parked();
+        assert!(ui_cancel.is_cancelled());
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > generation));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+
+        // Release the delayed 200 OK SSE response, collect the real Ok(ProbeResult),
+        // and deliver it to the UI task on the test thread (respecting GPUI's TestScheduler).
+        let _ = release_tx.send(());
+        let late_result = result_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("real probe returned");
+        assert!(
+            late_result
+                .as_ref()
+                .is_ok_and(|r| r.passed && r.response == "OK")
+        );
+        server.join().unwrap();
+        probe_worker.join().unwrap();
+
+        tx.try_send(late_result).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).model_notice.clone())
+                .as_deref(),
+            Some("Profile saved")
+        );
     }
 }
 

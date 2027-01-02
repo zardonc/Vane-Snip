@@ -1,19 +1,51 @@
 # Model credential and vision probe limitations
 
-The model key editor currently uses gpui-kit 1.2.0 `InputState`. Its masked
-presentation conceals the displayed value, but the underlying Rope and editing
-history do not expose an API to wipe their allocations. Replacing the input or
-setting it to an empty value is a logical reset, not evidence of physical
-erasure. A draft key can also remain in the input while another settings page
-is open. Consequently issue #6's in-memory zeroization criterion is **not yet
-met** for entered keys. A secure input implementation or dependency change must
-own and zeroize its editable storage and history, and handle the complete input
-lifecycle. Existing application-owned key buffers wrapped in `Zeroizing` do not
-erase earlier copies in the input component.
+## Application-owned key zeroization
 
-The Anthropic SDK, HTTP stack, OS input methods, and operating system may make
-additional copies outside application control. Wiping application-owned buffers
-cannot establish that these copies have been erased.
+The model key input uses `SecretInput` backed by `SecretBuffer`, a fixed-capacity
+(4,096-byte) `Zeroizing<Vec<u8>>` buffer with no reallocation and no edit/undo
+history. The input replaces erased bytes immediately with zeroes, wipes the full
+backing buffer on `clear()` and `Drop`, disables copy/cut to the clipboard,
+rejects multiline input, exposes `Role::PasswordInput` with a localized
+accessibility label, disables autocorrect/autocapitalize/suggestions via
+`TextInputConfiguration`, and returns only masked `'•'` characters from
+`EntityInputHandler::text_for_range`.
+
+The input buffer is cleared when switching or adding profiles, deleting the
+currently edited profile, saving or clearing a key, leaving the Models settings
+page, hiding the window (including capture-triggered hide and visibility
+transitions), or closing the window. Saving a key passes the buffer slice
+directly to Windows DPAPI (`CryptProtectData`) without an intermediate heap
+`String` copy. Decrypted DPAPI output buffers are zeroized before `LocalFree`,
+and credential values returned by `WindowsCredentials::read` and stored inside
+the three LLM provider structs are wrapped in `zeroize::Zeroizing`.
+
+Maximum key length in the UI input is 4,096 bytes (while
+`WindowsCredentials::write` accepts up to 16,384 bytes).
+
+## Uncontrollable third-party, SDK, and OS memory boundaries
+
+Zeroizing application-owned buffers cannot erase copies created outside
+application control:
+
+- **`gpui_platform_windows` IME (`WM_IME_COMPOSITION`)**: creates unzeroized
+  `String` values from UTF-16 composition/result buffers before invoking the
+  input handler.
+- **OS and GPUI clipboard**: `ClipboardItem::text()` allocates an unzeroized
+  `String` before the app wraps its copy in `Zeroizing`; the OS clipboard and
+  clipboard history retain anything the user copied there.
+- **Platform keystroke/text-input dispatch**: transient `&str` / UTF-16 buffers
+  inside the windowing backend are outside application control.
+- **Anthropic SDK**: `anthropic::Client::builder().api_key(self.key.to_string())`
+  requires an owned `String` and retains it without zeroization.
+- **HTTP/TLS stack**: `reqwest`, `http::HeaderValue` (`Authorization`,
+  `x-goog-api-key`), and OS/TLS socket buffers copy credential bytes without
+  zeroization.
+- **Operating system & assistive/IME hosts**: Windows DPAPI internals,
+  paging/swap, hibernation files, crash dumps, and external IME or assistive
+  technology processes may retain copies.
+
+## Vision probe limitations
 
 The vision check sends the deterministic 64 by 32 OK fixture and a second image
 drawn uniformly from 63 two-letter challenges. A fixed response can pass one

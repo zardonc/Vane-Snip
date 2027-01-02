@@ -109,6 +109,8 @@ impl Shell {
     }
 }
 
+pub(crate) const MODELS_PAGE_IX: usize = 2;
+
 /// The input worker can supply open/paste actions without replacing the settings pages.
 pub fn render_with_actions(
     view: &mut Shell,
@@ -409,6 +411,7 @@ pub fn render_with_actions(
     ];
     let sidebar_style = div().bg(rgb(p.canvas)).pt_16().style().clone();
     let settings = Settings::new("vane-settings")
+        .state(&view.settings_state)
         .searchable(false)
         .sidebar_width(px(220.))
         .sidebar_size_range(px(220.)..px(220.))

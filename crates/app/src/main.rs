@@ -15,6 +15,8 @@ mod overlay;
 mod preview;
 mod recognition;
 mod recognition_input;
+mod secret_buffer;
+mod secret_input;
 mod settings_center;
 mod shell;
 mod window_capture;

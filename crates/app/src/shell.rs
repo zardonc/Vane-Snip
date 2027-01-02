@@ -66,8 +66,13 @@ pub struct Shell {
     pub(crate) model_draft: Option<vane_core::config::ModelProfile>,
     pub(crate) model_timeout_text: String,
     pub(crate) model_temperature_text: String,
-    pub(crate) model_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
+    pub(crate) model_key_input: gpui::Entity<crate::secret_input::SecretInput>,
+    pub(crate) settings_state: gpui::Entity<gpui_kit::component::setting::SettingsState>,
+    settings_page_ix: usize,
+    _settings_state_obs: Subscription,
+    _visibility: Subscription,
     pub(crate) model_notice: Option<String>,
+    pub(crate) model_probe_notice: Option<String>,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
     _appearance: Subscription,
@@ -95,7 +100,32 @@ impl Shell {
             view.apply_theme(window, cx);
             cx.notify();
         });
-        window.on_window_should_close(cx, |window, _| {
+        crate::secret_input::init(cx);
+        let settings_state =
+            cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
+        let _settings_state_obs =
+            cx.observe_in(&settings_state, window, |view, state, window, cx| {
+                let page_ix = state.read(cx).selected_index().page_ix;
+                if view.settings_page_ix == crate::settings_center::MODELS_PAGE_IX
+                    && page_ix != crate::settings_center::MODELS_PAGE_IX
+                {
+                    crate::models_settings::reset_key_input(view, window, cx);
+                }
+                view.settings_page_ix = page_ix;
+            });
+        let hide_view = cx.weak_entity();
+        let _visibility = window.observe_window_visibility(move |visibility, window, cx| {
+            if visibility == gpui::WindowVisibility::Hidden {
+                let _ = hide_view.update(cx, |view, cx| {
+                    crate::models_settings::reset_key_input(view, window, cx);
+                });
+            }
+        });
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = close_view.update(cx, |view, cx| {
+                crate::models_settings::reset_key_input(view, window, cx)
+            });
             native::hide(window);
             false
         });
@@ -156,7 +186,12 @@ impl Shell {
             model_timeout_text: "30".into(),
             model_temperature_text: String::new(),
             model_key_input,
+            settings_state,
+            settings_page_ix: 0,
+            _settings_state_obs,
+            _visibility,
             model_notice: None,
+            model_probe_notice: None,
             model_probe_generation: 0,
             model_probe_cancel: None,
             tray: services.tray,
@@ -264,6 +299,7 @@ impl Shell {
         let cursor = crate::window_capture::cursor().ok();
         self.restore_after_capture = !self.settings_pinned && native::is_visible(window);
         if !self.settings_pinned {
+            crate::models_settings::reset_key_input(self, window, cx);
             native::hide(window);
         }
         self.capture_pending = true;

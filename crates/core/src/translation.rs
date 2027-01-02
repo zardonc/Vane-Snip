@@ -577,6 +577,14 @@ impl TranslationService {
             if request.source != "auto" && same_language(&request.source, &target) {
                 return Err("invalid_request");
             }
+            if matches!(&self.provider, Backend::DeepL(_))
+                && request.source != "auto"
+                && chinese_script(&request.source).is_some()
+                && chinese_script(&target).is_some()
+                && !same_language(&request.source, &target)
+            {
+                return Err("deepl_chinese_script_unsupported");
+            }
             let limit = match &self.provider {
                 Backend::Quick(QuickProvider::Google) => 4000,
                 Backend::Quick(QuickProvider::Microsoft) => 1000,
@@ -682,7 +690,11 @@ impl TranslationService {
         };
         let mut response = builder.send().await.map_err(|_| "network_error")?;
         if !response.status().is_success() {
-            return Err("service_unavailable");
+            return Err(match (&self.provider, response.status().as_u16()) {
+                (Backend::DeepL(_), 401 | 403) => "auth_failed",
+                (Backend::DeepL(_), 429 | 456) => "quota_or_rate_limited",
+                _ => "service_unavailable",
+            });
         }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.map_err(|_| "network_error")? {

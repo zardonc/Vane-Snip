@@ -111,7 +111,9 @@ async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
     }
     ms_server.await.unwrap();
 
-    // DeepL: zh-Hans -> zh-TW maps to ZH-HANT and zh-Hant-HK -> zh-SG maps to ZH-HANS.
+    // DeepL: en -> zh-TW/zh-SG maps to ZH-HANT/ZH-HANS, while explicit
+    // Simplified <-> Traditional Chinese conversion is rejected instead of
+    // returning unchanged text.
     let dl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dl_addr = dl_listener.local_addr().unwrap();
     let dl_server = tokio::spawn(async move {
@@ -140,9 +142,9 @@ async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
             }
             let body_start = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
             let payload: serde_json::Value = serde_json::from_slice(&data[body_start..]).unwrap();
-            assert_eq!(payload["source_lang"], "ZH");
+            assert_eq!(payload["source_lang"], "EN");
             assert_eq!(payload["target_lang"], expected_target);
-            let body = r#"{"translations":[{"detected_source_language":"ZH","text":"結果"}]}"#;
+            let body = r#"{"translations":[{"detected_source_language":"EN","text":"結果"}]}"#;
             socket
                 .write_all(
                     format!(
@@ -162,7 +164,7 @@ async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
     )
     .unwrap();
     for (source, target) in [("zh-Hans", "zh-TW"), ("zh-Hant-HK", "zh-SG")] {
-        let result = dl
+        let err = dl
             .translate(
                 TranslationRequest {
                     text: "测试".into(),
@@ -174,10 +176,73 @@ async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
                 &mut |_| {},
             )
             .await
+            .unwrap_err();
+        assert_eq!(err, "deepl_chinese_script_unsupported");
+    }
+    for target in ["zh-TW", "zh-SG"] {
+        let result = dl
+            .translate(
+                TranslationRequest {
+                    text: "test".into(),
+                    source: "en".into(),
+                    target: target.into(),
+                    alternate_target: "zh-CN".into(),
+                },
+                CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
             .unwrap();
         assert_eq!(result.target, target);
     }
     dl_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn deepl_classifies_auth_and_quota_statuses() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for status in [401, 403, 429, 456, 503] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let dl = TranslationService::deepl_at(
+        format!("http://{addr}"),
+        "test-key".into(),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    for expected in [
+        "auth_failed",
+        "auth_failed",
+        "quota_or_rate_limited",
+        "quota_or_rate_limited",
+        "service_unavailable",
+    ] {
+        let err = dl
+            .translate(
+                TranslationRequest {
+                    text: "hello".into(),
+                    source: "en".into(),
+                    target: "zh-CN".into(),
+                    alternate_target: "en".into(),
+                },
+                CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, expected);
+    }
+    server.await.unwrap();
 }
 
 #[test]

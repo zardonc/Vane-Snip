@@ -426,6 +426,10 @@ fn friendly_error(error: &str, locale: Locale) -> String {
             "请检查原文及目标语种设置后重试。",
             "Check the source text and target language settings, then retry.",
         ),
+        "deepl_chinese_script_unsupported" => (
+            "DeepL 不支持简繁中文互转，请切换为 Google、Microsoft 或模型渠道。",
+            "DeepL does not support Simplified/Traditional Chinese conversion. Switch to Google, Microsoft, or a model provider.",
+        ),
         _ => (
             "识别或翻译失败，请检查设置后重试。",
             "Recognition or translation failed. Check settings and retry.",
@@ -966,6 +970,7 @@ mod tests {
             "service_unavailable",
             "invalid_response",
             "invalid_request",
+            "deepl_chinese_script_unsupported",
         ] {
             for locale in [Locale::Chinese, Locale::English] {
                 let message = friendly_error(code, locale);

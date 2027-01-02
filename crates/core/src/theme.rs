@@ -103,6 +103,17 @@ pub const TITLE_FONTS: &[&str] = &[
 ];
 pub const BODY_FONTS: &[&str] = &["DM Sans", "Noto Sans SC", "Segoe UI", "Microsoft YaHei"];
 pub const MONO_FONTS: &[&str] = &["JetBrains Mono", "Cascadia Mono", "Consolas"];
+pub const CODE_STAGE_BG: u32 = 0x141619;
+pub const CODE_STAGE_INK: u32 = 0xf5f3f1;
+pub const CODE_BLOCK_BG: u32 = 0x1f2329;
+pub const CODE_STAGE_MUTED: u32 = 0x9aa2ac;
+pub const CODE_STAGE_BORDER: u32 = 0x2d323b;
+pub const CODE_COMMENT: u32 = 0x8b949e;
+pub const CODE_STRING: u32 = 0xa5d6ff;
+pub const CODE_KEYWORD: u32 = 0xff7b72;
+pub const CODE_CONSTANT: u32 = 0x79c0ff;
+pub const CODE_FUNCTION: u32 = 0xd2a8ff;
+pub const CODE_TYPE: u32 = 0xffa657;
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
 pub const MAX_TOP_BAR_ACTIONS: usize = 4;
 

@@ -8,10 +8,12 @@ Closing a window releases its source raster, scene and preview. Images are never
 automatically saved. Tool styles are remembered across editor windows during the
 application session.
 
-The 52 logical pixel white header contains Pin, Copy, Save and the green
-Sanitize and recognize dropdown. The centered image sits on an oatmeal diamond
-grid, above the floating six-tool dock, contextual styles and history/zoom controls.
-Both Chinese and English strings live in the core catalogs.
+The 52 logical pixel themed header contains exactly four controls: Pin, Copy,
+Save and the green Sanitize and recognize dropdown (local OCR/QR, Auto, AI
+presets, custom prompts and screenshot translation). The centered image sits on
+an oatmeal diamond grid above the floating six-tool dock, contextual styles,
+history/zoom controls, and a single visible annotation-ignore toggle beneath the
+dock. Both Chinese and English strings live in the core catalogs.
 
 ## Editing
 
@@ -46,13 +48,14 @@ or composition; an explicit different range starts a new logical selection.
   It coalesces simultaneous launches, reuses the unpinned editor and creates a new
   editor when all existing editors are pinned. The caller must detach or await it.
 - `editor::RecognitionHook` registers a callback receiving the original request
-  identity, sanitized raster, QR-mode flag, background service and locale. The
+  identity, sanitized raster, `RecognitionMode`, background service and locale. The
   editor reserves that identity before asynchronous export; the application passes
-  it to `recognition::recognize_input` with `RecognitionMode::Text` or
-  `RecognitionMode::Qr`. Calling `recognition::recognize` after export would assign
+  it to `recognition::recognize_input` with `RecognitionMode::Auto`, `Text`, `Qr`,
+  `Preset(...)`, or `Custom(...)`. Calling `recognition::recognize` after export would assign
   a fresh identity to an obsolete result.
-  Recognition is owned by issue #5. The editor's dropdown chooses mode and may
-  ignore visible annotations; redaction remains baked into the raster in either case.
+  Recognition is owned by issue #5. The editor's dropdown chooses mode and a visible
+  toggle beneath the floating dock may ignore visible annotations; redaction
+  (mosaic and blur) remains baked into the raster in either case.
 - `vane_core::editor::{EditorScene, RasterExport, EditorLifecycle, TextBuffer}`
   are the scene/export/lifecycle/native-text behavior boundaries.
 - `preview::render_image` converts straight RGBA to GPUI RenderImage's BGRA byte

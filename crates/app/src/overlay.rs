@@ -26,13 +26,18 @@ use vane_core::{
     theme::{Appearance, Palette},
 };
 
-gpui::actions!(capture_menu, [ExtractText, DecodeQr]);
+gpui::actions!(
+    capture_menu,
+    [ExtractText, DecodeQr, AutoRecognize, TranslateScreenshot]
+);
 #[derive(Clone, Default)]
 pub struct CaptureOptions {
     pub mode: CaptureMode,
+    pub auto_recognize: bool,
     pub cursor: Option<PhysicalPoint>,
     pub preferences: ApplicationSettings,
     pub events: Option<async_channel::Sender<DesktopEvent>>,
+    pub translate: bool,
 }
 pub struct CaptureWindows {
     pub session: CaptureSession,
@@ -275,6 +280,7 @@ pub struct Overlay {
     locale: Locale,
     catalog: Catalog,
     focus: FocusHandle,
+    preset_choices: Vec<(String, vane_core::recognition::RecognitionMode)>,
 }
 impl Overlay {
     fn new(
@@ -293,6 +299,7 @@ impl Overlay {
             complete_window_capture(&closing_state, window, cx);
             true
         });
+        let preset_choices = crate::recognition::preset_choices(cx, locale);
         Self {
             state,
             background,
@@ -302,6 +309,7 @@ impl Overlay {
             locale,
             catalog: Catalog::bundled(),
             focus,
+            preset_choices,
         }
     }
     fn text(&self, key: &'static str) -> String {
@@ -403,20 +411,45 @@ impl Overlay {
                 Frame::new(result.bounds, result.image.rgba.into())
             });
             let monitor = self.monitor;
-            cx.spawn(async move |_, cx| {
+            let handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
                 if let Ok(result) = result.recv().await {
-                    let mut capture = state.borrow_mut();
-                    capture.busy = false;
-                    if !capture.session.has_snapshot() {
+                    let (should_recognize, should_translate) = {
+                        let mut capture = state.borrow_mut();
+                        capture.busy = false;
+                        if !capture.session.has_snapshot() {
+                            return;
+                        }
+                        match result {
+                            Ok(frame) => {
+                                capture.session.select_window_frame(frame);
+                                capture.owner = monitor;
+                                capture.hovered = None;
+                                (
+                                    capture.options.auto_recognize,
+                                    capture.options.translate && capture.session.is_selected(),
+                                )
+                            }
+                            Err(error) => {
+                                capture.message = Some(error.to_string());
+                                (false, false)
+                            }
+                        }
+                    };
+                    if should_recognize {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |view, cx| {
+                                view.perform(CaptureAction::Recognize, window, cx)
+                            });
+                        });
                         return;
                     }
-                    match result {
-                        Ok(frame) => {
-                            capture.session.select_window_frame(frame);
-                            capture.owner = monitor;
-                            capture.hovered = None;
-                        }
-                        Err(error) => capture.message = Some(error.to_string()),
+                    if should_translate {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ =
+                                this.update(cx, |view, cx| view.translate_screenshot(window, cx));
+                        });
+                        return;
                     }
                     cx.update(|cx| cx.refresh_windows());
                 }
@@ -425,11 +458,20 @@ impl Overlay {
             cx.refresh_windows();
             return;
         }
-        {
+        let should_recognize = {
             let mut state = self.state.borrow_mut();
             state.session.drag_to(point);
-            let _ = state.session.finish_drag();
+            let ok = state.session.finish_drag().is_ok();
             state.select_owner(point);
+            ok && state.options.auto_recognize && state.session.is_selected()
+        };
+        if should_recognize {
+            self.perform(CaptureAction::Recognize, window, cx);
+            return;
+        }
+        if self.state.borrow().options.translate && self.state.borrow().session.is_selected() {
+            self.translate_screenshot(window, cx);
+            return;
         }
         cx.refresh_windows();
     }
@@ -441,7 +483,8 @@ impl Overlay {
         match outcome {
             Ok(Outcome::Cancelled) => self.close(window, cx),
             Ok(Outcome::RecognitionPlaceholder) => {
-                self.recognize(vane_core::recognition::RecognitionMode::Text, window, cx);
+                let mode = crate::recognition::configured_settings(cx).default_mode();
+                self.recognize(mode, window, cx);
             }
             Ok(Outcome::AnnotationPlaceholder) => {
                 let raster = self.state.borrow().session.crop();
@@ -500,6 +543,28 @@ impl Overlay {
                 let task = crate::recognition::recognize(
                     raster,
                     mode,
+                    self.background.clone(),
+                    self.locale,
+                    cx,
+                );
+                self.close(window, cx);
+                task.detach_and_log_err(cx);
+            }
+            Err(error) => {
+                self.state.borrow_mut().message = Some(error.to_string());
+                cx.refresh_windows();
+            }
+        }
+    }
+    fn translate_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let raster = self.state.borrow().session.crop();
+        match raster {
+            Ok(raster) => {
+                let task = crate::translation::open(
+                    Some(raster),
                     self.background.clone(),
                     self.locale,
                     cx,
@@ -676,12 +741,18 @@ impl Render for Overlay {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|v, _: &ExtractText, w, cx| v.perform(CaptureAction::Recognize, w, cx)),
-            )
+            .on_action(cx.listener(|v, _: &ExtractText, w, cx| {
+                v.recognize(vane_core::recognition::RecognitionMode::Text, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &AutoRecognize, w, cx| {
+                v.recognize(vane_core::recognition::RecognitionMode::Auto, w, cx)
+            }))
             .on_action(cx.listener(|v, _: &DecodeQr, w, cx| {
                 v.recognize(vane_core::recognition::RecognitionMode::Qr, w, cx)
             }))
+            .on_action(
+                cx.listener(|v, _: &TranslateScreenshot, w, cx| v.translate_screenshot(w, cx)),
+            )
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let modifiers = vane_core::hotkeys::KeyModifiers {
@@ -872,7 +943,12 @@ impl Render for Overlay {
             if selected && owner == self.monitor && show_menu {
                 let menu_rect = self.menu_rect(rect, scale);
                 let recognition = self.text("recognize");
+                let text_label = self.text("extract_text");
                 let qr_label = self.text("decode_qr");
+                let auto_label = self.text("recognition_auto");
+                let translate_label = self.text("key_translate");
+                let choices = self.preset_choices.clone();
+                let choice_view = cx.weak_entity();
                 let menu = div()
                     .absolute()
                     .left(px((menu_rect.x - self.monitor.x) as f32 / scale))
@@ -900,8 +976,28 @@ impl Render for Overlay {
                                 .dropdown_menu_with_anchor(
                                     Anchor::BottomLeft,
                                     move |menu, _, _| {
-                                        menu.menu(recognition.clone(), Box::new(ExtractText))
-                                            .menu(qr_label.clone(), Box::new(DecodeQr))
+                                        let mut menu = menu
+                                            .menu(auto_label.clone(), Box::new(AutoRecognize))
+                                            .menu(text_label.clone(), Box::new(ExtractText))
+                                            .menu(qr_label.clone(), Box::new(DecodeQr));
+                                        for (label, mode) in &choices {
+                                            let view = choice_view.clone();
+                                            let mode = *mode;
+                                            menu = menu.item(
+                                                gpui_kit::component::menu::PopupMenuItem::new(
+                                                    label.clone(),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = view.update(cx, |view, cx| {
+                                                        view.recognize(mode, window, cx)
+                                                    });
+                                                }),
+                                            );
+                                        }
+                                        menu.menu(
+                                            translate_label.clone(),
+                                            Box::new(TranslateScreenshot),
+                                        )
                                     },
                                 ),
                         ),
@@ -1214,6 +1310,8 @@ mod tests {
         match mode {
             vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
             vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+            vane_core::recognition::RecognitionMode::Auto => cx.dispatch_action(AutoRecognize),
+            _ => panic!("test helper supports built-in local actions only"),
         }
         assert!(state.borrow().session.has_snapshot());
         assert!(ended.try_recv().is_err());
@@ -1221,6 +1319,8 @@ mod tests {
         match mode {
             vane_core::recognition::RecognitionMode::Text => cx.dispatch_action(ExtractText),
             vane_core::recognition::RecognitionMode::Qr => cx.dispatch_action(DecodeQr),
+            vane_core::recognition::RecognitionMode::Auto => cx.dispatch_action(AutoRecognize),
+            _ => panic!("test helper supports built-in local actions only"),
         }
         cx.run_until_parked();
         assert!(!state.borrow().session.has_snapshot());

@@ -49,8 +49,9 @@ pub struct Shell {
     pub(crate) language: LocalePreference,
     catalog: Catalog,
     system_language: String,
+    #[cfg_attr(test, allow(dead_code))]
     status: &'static str,
-    background: Rc<Background>,
+    pub(crate) background: Rc<Background>,
     pub(crate) settings: SettingsService,
     pub(crate) tray: DesktopTray,
     pub(crate) recording: Option<ShortcutAction>,
@@ -63,6 +64,18 @@ pub struct Shell {
     active: Option<SharedCapture>,
     pub(crate) error: Option<String>,
     pub(crate) directory_error: Option<anyhow::Error>,
+
+    pub(crate) models: crate::models_settings::ModelSettingsState,
+    translation_view: Option<gpui::Entity<crate::translation::TranslationView>>,
+    pub(crate) settings_state: gpui::Entity<gpui_kit::component::setting::SettingsState>,
+    settings_page_ix: usize,
+    _settings_state_obs: Subscription,
+    _visibility: Subscription,
+
+    pub(crate) recognition_notice: Option<String>,
+    pub(crate) recognition_name_drafts: std::collections::HashMap<u64, String>,
+    pub(crate) last_recognition_preset_id: u64,
+
     _appearance: Subscription,
     _startup: Task<()>,
     body_font: String,
@@ -73,9 +86,15 @@ impl Shell {
     pub fn new(mut services: ShellServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services
             .tray
-            .initialize_bindings(services.settings.current());
+            .initialize_bindings(&services.settings.current());
         let focus = cx.focus_handle();
         let result = services.background.dispatch(async { "worker_ready" });
+        #[cfg(test)]
+        let startup = {
+            let _ = result.recv_blocking();
+            Task::ready(())
+        };
+        #[cfg(not(test))]
         let startup = cx.spawn(async move |this, cx| {
             if let Ok(status) = result.recv().await {
                 let _ = this.update(cx, |view, cx| {
@@ -88,7 +107,32 @@ impl Shell {
             view.apply_theme(window, cx);
             cx.notify();
         });
-        window.on_window_should_close(cx, |window, _| {
+        crate::secret_input::init(cx);
+        let settings_state =
+            cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
+        let _settings_state_obs =
+            cx.observe_in(&settings_state, window, |view, state, window, cx| {
+                let page_ix = state.read(cx).selected_index().page_ix;
+                if view.settings_page_ix == crate::settings_center::MODELS_PAGE_IX
+                    && page_ix != crate::settings_center::MODELS_PAGE_IX
+                {
+                    crate::models_settings::reset_all_key_inputs(view, window, cx);
+                }
+                view.settings_page_ix = page_ix;
+            });
+        let hide_view = cx.weak_entity();
+        let _visibility = window.observe_window_visibility(move |visibility, window, cx| {
+            if visibility == gpui::WindowVisibility::Hidden {
+                let _ = hide_view.update(cx, |view, cx| {
+                    crate::models_settings::reset_all_key_inputs(view, window, cx);
+                });
+            }
+        });
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = close_view.update(cx, |view, cx| {
+                crate::models_settings::reset_all_key_inputs(view, window, cx)
+            });
             native::hide(window);
             false
         });
@@ -99,11 +143,17 @@ impl Shell {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |view, cx| match event {
                         DesktopEvent::Capture => view.request_capture(window, cx),
+                        DesktopEvent::CaptureRecognize => {
+                            view.request_capture_auto_recognize(window, cx)
+                        }
                         DesktopEvent::Fullscreen => {
                             view.request_capture_mode(CaptureMode::Fullscreen, window, cx)
                         }
                         DesktopEvent::WindowCapture => {
                             view.request_capture_mode(CaptureMode::Window, window, cx)
+                        }
+                        DesktopEvent::TranslateCapture => {
+                            view.request_capture_translation(window, cx)
                         }
                         DesktopEvent::Open => native::show(window),
                         DesktopEvent::Notice(message) => view.tray.notify(&message),
@@ -134,6 +184,20 @@ impl Shell {
                 .unwrap_or(&".SystemUIFont")
                 .to_string()
         };
+        let model_key_input = crate::models_settings::key_input(window, cx);
+        let deepl_key_input = cx.new(|cx| {
+            let mut input = crate::secret_input::SecretInput::new(cx);
+            input.set_aria_label(
+                Catalog::global().text(
+                    services
+                        .preferences
+                        .language
+                        .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into())),
+                    "deepl_key",
+                ),
+            );
+            input
+        });
         let view = Self {
             theme: services.preferences.theme,
             language: services.preferences.language,
@@ -144,6 +208,27 @@ impl Shell {
             settings: services.settings,
             error: services.tray.hotkey_error.clone(),
             directory_error: None,
+            models: crate::models_settings::ModelSettingsState {
+                model_draft: None,
+                model_timeout_text: "30".into(),
+                model_temperature_text: String::new(),
+                model_key_input,
+                deepl_key_input,
+                model_notice: None,
+                model_notice_is_error: false,
+                model_probe_notice: None,
+                model_probe_failed: false,
+                model_probe_generation: 0,
+                model_probe_cancel: None,
+            },
+            translation_view: None,
+            settings_state,
+            settings_page_ix: 0,
+            _settings_state_obs,
+            _visibility,
+            recognition_notice: None,
+            recognition_name_drafts: Default::default(),
+            last_recognition_preset_id: 0,
             tray: services.tray,
             recording: None,
             settings_pinned: false,
@@ -238,6 +323,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_capture_with_options(mode, false, false, window, cx);
+    }
+    fn request_capture_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_capture_with_options(CaptureMode::Region, false, true, window, cx);
+    }
+    pub(crate) fn request_capture_auto_recognize(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_capture_with_options(CaptureMode::Region, true, false, window, cx);
+    }
+    fn request_capture_with_options(
+        &mut self,
+        mode: CaptureMode,
+        auto_recognize: bool,
+        translate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture_pending
             || self
                 .active
@@ -249,6 +354,7 @@ impl Shell {
         let cursor = crate::window_capture::cursor().ok();
         self.restore_after_capture = !self.settings_pinned && native::is_visible(window);
         if !self.settings_pinned {
+            crate::models_settings::reset_all_key_inputs(self, window, cx);
             native::hide(window);
         }
         self.capture_pending = true;
@@ -259,9 +365,11 @@ impl Shell {
         let main_window = window.window_handle();
         let options = overlay::CaptureOptions {
             mode,
+            auto_recognize,
             cursor,
             preferences: self.settings.current().clone(),
             events: Some(self.tray.sender()),
+            translate,
         };
         cx.spawn(async move |this, cx| {
             let result = match frames.recv().await {
@@ -407,7 +515,7 @@ impl Shell {
             Ok(image) => Some(crate::recognition::recognize_input(
                 request,
                 image,
-                vane_core::recognition::RecognitionMode::Text,
+                crate::recognition::configured_settings(cx).default_mode(),
                 self.background.clone(),
                 self.locale(),
                 cx,
@@ -457,7 +565,36 @@ pub(crate) fn icon_pill(
     )
 }
 
-fn style_pill(button: Button, primary: bool, palette: Palette, cx: &gpui::App) -> Button {
+pub(crate) fn active_icon_pill(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<gpui::SharedString>,
+    palette: Palette,
+    cx: &gpui::App,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .rounded_full()
+        .icon(icon)
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .bg(rgb(palette.active_tab))
+        .custom(
+            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                .color(rgb(palette.active_tab).into())
+                .foreground(rgb(palette.active_ink).into())
+                .hover(rgb(0x202020).into())
+                .active(rgb(0x202020).into())
+                .shadow(false),
+        )
+}
+
+pub(crate) fn style_pill(
+    button: Button,
+    primary: bool,
+    palette: Palette,
+    cx: &gpui::App,
+) -> Button {
     let button = button.rounded(px(999.));
     if primary {
         // The primary variant also gives a split button's menu trigger the same opaque fill.
@@ -493,7 +630,45 @@ pub fn top_bar(actions: Vec<gpui::AnyElement>, palette: Palette) -> gpui::Div {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_appearance(self.appearance(window));
+        if let Some(view) = self.translation_view.clone() {
+            return div()
+                .size_full()
+                .bg(rgb(p.canvas))
+                .text_color(rgb(p.ink))
+                .child(view)
+                .into_any_element();
+        }
         let actions = vec![
+            div()
+                .child(
+                    pill(
+                        "open-translation",
+                        self.text("models_text_translation"),
+                        false,
+                        p,
+                        cx,
+                    )
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        crate::models_settings::reset_all_key_inputs(v, window, cx);
+                        let directory = v.settings.database().directory().to_path_buf();
+                        let background = v.background.clone();
+                        let locale = v.locale();
+                        let translation = cx.new(|cx| {
+                            crate::translation::TranslationView::new(
+                                directory, background, locale, window, cx,
+                            )
+                        });
+                        translation.update(cx, |view, _| view.embedded = true);
+                        cx.subscribe(&translation, |view, _, _: &crate::translation::Back, cx| {
+                            view.translation_view = None;
+                            cx.notify();
+                        })
+                        .detach();
+                        v.translation_view = Some(translation);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
             div()
                 .debug_selector(|| "open-local-image-action".into())
                 .child(
@@ -509,7 +684,7 @@ impl Render for Shell {
                 )
                 .into_any_element(),
         ];
-        crate::settings_center::render_with_actions(self, window, cx, actions)
+        crate::settings_center::render_with_actions(self, window, cx, actions).into_any_element()
     }
 }
 #[cfg(test)]

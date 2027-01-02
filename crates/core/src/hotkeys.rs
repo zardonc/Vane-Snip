@@ -111,7 +111,9 @@ pub enum ShortcutAction {
     Region,
     Fullscreen,
     Window,
+    Translate,
     Settings,
+    CaptureRecognize,
     Copy,
     Save,
     Recognize,
@@ -119,7 +121,14 @@ pub enum ShortcutAction {
     Cancel,
 }
 impl ShortcutAction {
-    pub const GLOBAL: [Self; 4] = [Self::Region, Self::Fullscreen, Self::Window, Self::Settings];
+    pub const GLOBAL: [Self; 6] = [
+        Self::Region,
+        Self::Fullscreen,
+        Self::Window,
+        Self::Translate,
+        Self::Settings,
+        Self::CaptureRecognize,
+    ];
     pub const LOCAL: [Self; 5] = [
         Self::Copy,
         Self::Save,
@@ -135,7 +144,8 @@ impl ShortcutAction {
             Self::Region => ("A", true, true),
             Self::Fullscreen => ("F", true, true),
             Self::Window => ("W", true, true),
-            Self::Settings => return None,
+            Self::Translate => ("T", true, true),
+            Self::Settings | Self::CaptureRecognize => return None,
             Self::Copy => ("Enter", false, false),
             Self::Save => ("S", true, false),
             Self::Recognize => ("R", true, false),

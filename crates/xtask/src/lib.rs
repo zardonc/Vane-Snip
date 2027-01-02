@@ -27,10 +27,13 @@ pub fn permitted_license(expression: &str) -> bool {
         return false;
     };
     parsed.evaluate(|requirement| {
-        requirement.addition.is_none()
-            && requirement
-                .license
-                .id()
-                .is_some_and(|license| ALLOWED.contains(&license.name))
+        let license = requirement.license.id().map(|id| id.name);
+        match requirement.addition.as_ref() {
+            None => license.is_some_and(|name| ALLOWED.contains(&name)),
+            Some(addition) => {
+                license == Some("Apache-2.0")
+                    && addition.id().is_some_and(|id| id.name == "LLVM-exception")
+            }
+        }
     })
 }

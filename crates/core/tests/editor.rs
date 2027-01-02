@@ -369,6 +369,54 @@ fn blur_remains_editable_and_ignoring_annotations_keeps_redaction() {
 }
 
 #[test]
+fn both_redaction_filters_are_baked_with_or_without_visible_annotations() {
+    use vane_core::editor::{Filter, RasterExport, Style, Tool};
+    let mut source = Raster {
+        width: 24,
+        height: 24,
+        rgba: vec![255; 24 * 24 * 4],
+    };
+    let secret = (12 * 24 + 12) * 4;
+    source.rgba[secret..secret + 4].copy_from_slice(&[0, 0, 0, 255]);
+    for filter in [Filter::Mosaic, Filter::Blur] {
+        let mut scene = EditorScene::default();
+        scene.insert(
+            Tool::Redact,
+            vec![Point { x: 8., y: 8. }, Point { x: 16., y: 16. }],
+            Style {
+                filter,
+                block: 4,
+                radius: 2.,
+                ..Style::default()
+            },
+            String::new(),
+        );
+        scene.add_rectangle(Rectangle {
+            origin: Point { x: 1., y: 1. },
+            width: 20.,
+            height: 20.,
+            color: [255, 0, 0, 255],
+            stroke: 2.,
+        });
+        let mut renderer = RasterExport::default();
+        let hidden = renderer.render(&source, &scene, false).unwrap();
+        let shown = renderer.render(&source, &scene, true).unwrap();
+        assert_ne!(
+            &hidden.rgba[secret..secret + 4],
+            &source.rgba[secret..secret + 4]
+        );
+        assert_eq!(
+            &shown.rgba[secret..secret + 4],
+            &hidden.rgba[secret..secret + 4]
+        );
+        assert_ne!(
+            shown.rgba, hidden.rgba,
+            "visible annotation must change the image"
+        );
+    }
+}
+
+#[test]
 fn text_discovers_system_fonts_and_renders_multilingual_color_emoji() {
     use vane_core::editor::{RasterExport, Style, Tool};
     let mut renderer = RasterExport::default();

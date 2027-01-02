@@ -3,20 +3,28 @@
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
 mod appearance;
 mod assets;
+mod configured_translation;
 mod desktop;
 mod editor;
 mod editor_document;
 mod editor_input;
 mod editor_native;
+mod models_settings;
 mod native;
 mod output;
 mod overlay;
 mod preview;
 mod recognition;
 mod recognition_input;
+mod recognition_settings;
+mod secret_buffer;
+mod secret_input;
 mod settings_center;
 mod shell;
+mod text_highlighting;
+mod translation;
 mod window_capture;
+mod windows_credentials;
 mod windows_ocr;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};
@@ -44,6 +52,7 @@ fn main() -> anyhow::Result<()> {
             .with_assets(assets::AppAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
+                text_highlighting::init(cx);
                 let result = recognition::native_smoke(raster, cx);
                 cx.spawn(async move |cx| match result.await {
                     Ok(()) => cx.update(|cx| cx.quit()),
@@ -81,6 +90,9 @@ fn main() -> anyhow::Result<()> {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            text_highlighting::init(cx);
+            cx.set_global(recognition::RecognitionDataDirectory(data.clone()));
+            cx.set_global(translation::TranslationDirectory(data.clone()));
             cx.set_global(editor::RecognitionHook(recognition::recognize_input));
             if editor_smoke_test {
                 cx.set_quit_mode(gpui::QuitMode::Explicit);

@@ -1,6 +1,7 @@
 //! Host adapters implement these boundaries; they are not feature implementations.
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct Raster {
     pub width: u32,
     pub height: u32,
@@ -21,11 +22,6 @@ pub trait TextRecognizer {
 pub trait TranslationClient {
     type Error;
     fn translate(&self, text: &str, target_language: &str) -> Result<String, Self::Error>;
-}
-pub trait SecretStore {
-    type Error;
-    fn load(&self, slot: &str) -> Result<Option<Vec<u8>>, Self::Error>;
-    fn save(&self, slot: &str, secret: &[u8]) -> Result<(), Self::Error>;
 }
 pub trait ConfigurationStore {
     type Error;

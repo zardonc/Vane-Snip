@@ -292,6 +292,7 @@ enum ExportAction {
     Copy,
     Save,
     Recognize(RecognitionMode),
+    Translate,
 }
 pub struct Editor {
     id: u64,
@@ -320,6 +321,7 @@ pub struct Editor {
     pub(super) carets: Vec<(usize, Point)>,
     ignore_annotations: bool,
     show_styles: bool,
+    preset_choices: Vec<(String, RecognitionMode)>,
 }
 impl Editor {
     fn new(
@@ -332,8 +334,14 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        crate::recognition::ensure_settings_revision(cx);
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<crate::recognition::RecognitionSettingsChanged>(|view, cx| {
+            view.preset_choices = crate::recognition::preset_choices(cx, view.locale);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
@@ -382,6 +390,7 @@ impl Editor {
             carets: Vec::new(),
             ignore_annotations: false,
             show_styles: false,
+            preset_choices: crate::recognition::preset_choices(cx, locale),
         };
         view.discover_fonts(cx);
         view
@@ -399,6 +408,7 @@ impl Editor {
                 self.preview = preview;
                 self.document = EditorDocument::default();
                 self.locale = locale;
+                self.preset_choices = crate::recognition::preset_choices(cx, locale);
                 self.styles = cx.global::<Editors>().styles.clone();
                 self.selected = None;
                 self.editing = None;
@@ -407,6 +417,7 @@ impl Editor {
                 self.busy = false;
                 self.error = None;
                 self.zoom_adjust = 1.;
+                self.ignore_annotations = false;
                 self.show_styles = false;
                 window.focus(&self.focus, cx);
                 cx.notify();
@@ -758,12 +769,14 @@ impl Editor {
         } else {
             None
         };
+        let translation_request =
+            matches!(action, ExportAction::Translate).then(|| crate::translation::begin_input(cx));
         self.finish_text(window, cx);
         if let Some(drag) = self.drag.take() {
             native::release_mouse();
             self.document.commit(drag.before);
         }
-        let owner = if matches!(action, ExportAction::Recognize(_)) {
+        let owner = if matches!(action, ExportAction::Recognize(_) | ExportAction::Translate) {
             0
         } else {
             match native::hwnd(window) {
@@ -779,7 +792,8 @@ impl Editor {
         let source = self.source.clone();
         let scene = self.document.scene.clone();
         let renderer = self.renderer.clone();
-        let visible = !matches!(action, ExportAction::Recognize(_)) || !self.ignore_annotations;
+        let visible = !matches!(action, ExportAction::Recognize(_) | ExportAction::Translate)
+            || !self.ignore_annotations;
         let replace_prompt = self.text("replace_image");
         let result = self.background.dispatch(async move {
             let raster = renderer
@@ -798,6 +812,7 @@ impl Editor {
                     Ok(None)
                 }
                 ExportAction::Recognize(_) => Ok(Some(raster)),
+                ExportAction::Translate => Ok(Some(raster)),
             }
         });
         #[cfg(test)]
@@ -817,12 +832,26 @@ impl Editor {
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
                 if request.is_some_and(|request| !crate::recognition::is_current_input(request, cx))
+                    || translation_request
+                        .is_some_and(|request| !crate::translation::is_current_input(request, cx))
                 {
                     cx.notify();
                     return;
                 }
                 match result {
                     Ok(Ok(Some(raster))) => {
+                        if matches!(action, ExportAction::Translate) {
+                            crate::translation::open_input(
+                                translation_request.expect("translation request"),
+                                Some(raster),
+                                view.background.clone(),
+                                view.locale,
+                                cx,
+                            )
+                            .detach_and_log_err(cx);
+                            cx.notify();
+                            return;
+                        }
                         if let (ExportAction::Recognize(mode), Some(request)) = (action, request) {
                             if let Some(hook) = cx.try_global::<RecognitionHook>().map(|h| h.0) {
                                 let task = hook(
@@ -1202,10 +1231,11 @@ impl Editor {
     fn recognition_menu(&self, palette: Palette, cx: &Context<Self>) -> DropdownButton {
         use gpui_kit::component::menu::PopupMenuItem;
         let menu_weak = cx.weak_entity();
-        let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
-        let ignore_label = self.text("editor_ignore_annotations");
+        let recognize_auto = self.text("recognition_auto");
+        let choices = self.preset_choices.clone();
+        let translate = self.text("key_translate");
         DropdownButton::new("editor-recognition-dropdown")
             .button(
                 pill(
@@ -1217,37 +1247,51 @@ impl Editor {
                 )
                 .disabled(self.busy)
                 .on_click(cx.listener(|v, _, w, cx| {
-                    v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                    let mode = crate::recognition::configured_settings(cx).default_mode();
+                    v.export(ExportAction::Recognize(mode), w, cx)
                 })),
             )
             .dropdown_menu(move |menu, _, _| {
                 let text = menu_weak.clone();
+                let auto = menu_weak.clone();
                 let qr = menu_weak.clone();
-                let toggle = menu_weak.clone();
-                menu.item(
-                    PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
-                        let _ = text.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
-                        });
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
-                        let _ = qr.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
-                        });
-                    }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(ignore_label.clone())
-                        .checked(ignore)
-                        .on_click(move |_, _, cx| {
-                            let _ = toggle.update(cx, |v, cx| {
-                                v.ignore_annotations = !v.ignore_annotations;
-                                cx.notify();
+                let translation = menu_weak.clone();
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(recognize_auto.clone()).on_click(move |_, w, cx| {
+                            let _ = auto.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Auto), w, cx)
                             });
                         }),
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
+                            let _ = text.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
+                            let _ = qr.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
+                            });
+                        }),
+                    );
+                for (label, mode) in &choices {
+                    let choice = menu_weak.clone();
+                    let mode = *mode;
+                    menu =
+                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, w, cx| {
+                            let _ = choice
+                                .update(cx, |v, cx| v.export(ExportAction::Recognize(mode), w, cx));
+                        }));
+                }
+                menu.item(
+                    PopupMenuItem::new(translate.clone()).on_click(move |_, w, cx| {
+                        let _ = translation
+                            .update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
+                    }),
                 )
             })
     }
@@ -1417,7 +1461,7 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let fit = ((f32::from(viewport.width) - 80.) / self.source.width as f32)
-            .min((f32::from(viewport.height) - 180.) / self.source.height as f32)
+            .min((f32::from(viewport.height) - 204.) / self.source.height as f32)
             .max(0.01);
         self.zoom = (fit * self.zoom_adjust).max(0.01);
         let zoom = self.zoom;
@@ -1650,16 +1694,37 @@ impl Render for Editor {
         let dock = self.toolbar(window, palette, cx);
         let bottom = div()
             .absolute()
-            .bottom(px(16.))
+            .bottom(px(12.))
             .w_full()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
-            .child(dock);
+            .gap_2()
+            .child(dock)
+            .child(
+                div()
+                    .occlude()
+                    .whitespace_nowrap()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgb(palette.canvas))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .child(
+                        gpui_kit::component::button::Toggle::new("editor-ignore-annotations")
+                            .label(self.text("editor_ignore_annotations"))
+                            .checked(self.ignore_annotations)
+                            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                v.ignore_annotations = *checked;
+                                cx.notify();
+                            })),
+                    ),
+            );
         let mut bench = div()
             .flex_1()
             .pt(px(16.))
-            .pb(px(80.))
+            .pb(px(120.))
             .min_h_0()
             .relative()
             .overflow_hidden()
@@ -2809,12 +2874,15 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
+                // GPUI snaps painted quad origins to integer physical pixels.
                 assert!(
                     window.painted_quads().iter().any(|q| (q.bounds.origin.x.0
-                        - f32::from(caret.origin.x) * scale)
-                        .abs()
+                        - (f32::from(caret.origin.x) * scale).round())
+                    .abs()
                         < 0.01
-                        && (q.bounds.origin.y.0 - f32::from(caret.origin.y) * scale).abs() < 0.01
+                        && (q.bounds.origin.y.0 - (f32::from(caret.origin.y) * scale).round())
+                            .abs()
+                            < 0.01
                         && (q.bounds.size.width.0 - scale).abs() < 0.01),
                     "the painted caret matches native input bounds"
                 );
@@ -2932,6 +3000,97 @@ mod tests {
             );
         });
     }
+    #[gpui::test]
+    fn delayed_translate_export_ignores_stale_success_error_and_closed_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = editor_window(cx);
+        let background = view.read_with(cx, |v, _| v.background.clone());
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(crate::translation::TranslationDirectory(
+                directory.path().to_path_buf(),
+            ));
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        let initial = cx.update(|_, cx| {
+            crate::translation::open(None, background.clone(), Locale::English, cx)
+        });
+        cx.run_until_parked();
+        drop(initial);
+        assert_eq!(cx.windows().len(), 2);
+
+        // Start a delayed translate export A, then supersede it with B before A delivers.
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let old_rendered = worker.recv_blocking().unwrap();
+        let newer = cx.update(|_, cx| {
+            crate::translation::open(None, background.clone(), Locale::Chinese, cx)
+        });
+        cx.run_until_parked();
+        drop(newer);
+        sender.try_send(old_rendered).unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(
+            cx.update(|_, cx| crate::translation::latest_locale_for_test(cx)),
+            Some(Locale::Chinese)
+        );
+
+        // Start another delayed translate export, then supersede it and fail A: error is ignored.
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let _worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let _ = cx.update(|_, cx| crate::translation::begin_input(cx));
+        sender
+            .try_send(Err(anyhow::anyhow!("stale translate export failed")))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 2);
+
+        // Closing the reused translation window invalidates a delayed translate export targeting it.
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.update(|_, cx| {
+            cx.set_global(ReviewExportGate {
+                delivery: Some(receiver),
+                worker: None,
+            });
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.export(ExportAction::Translate, window, cx)
+        });
+        let worker = cx.update(|_, cx| cx.global_mut::<ReviewExportGate>().worker.take().unwrap());
+        let rendered = worker.recv_blocking().unwrap();
+        cx.update(|_, cx| {
+            crate::translation::close_all_for_test(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        sender.try_send(rendered).unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.busy));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
     #[gpui::test]
     fn text_editing_blocks_tool_shortcuts_and_click_sets_caret(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

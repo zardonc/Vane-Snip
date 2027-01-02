@@ -18,8 +18,10 @@ use vane_core::{
 #[derive(Clone, Debug)]
 pub enum DesktopEvent {
     Capture,
+    CaptureRecognize,
     Fullscreen,
     WindowCapture,
+    TranslateCapture,
     Open,
     Quit,
     CaptureEnded,
@@ -184,8 +186,10 @@ impl DesktopTray {
             if let Some((_, action)) = bindings.iter().find(|(id, _)| *id == event.id) {
                 let event = match action {
                     ShortcutAction::Region => DesktopEvent::Capture,
+                    ShortcutAction::CaptureRecognize => DesktopEvent::CaptureRecognize,
                     ShortcutAction::Fullscreen => DesktopEvent::Fullscreen,
                     ShortcutAction::Window => DesktopEvent::WindowCapture,
+                    ShortcutAction::Translate => DesktopEvent::TranslateCapture,
                     ShortcutAction::Settings => DesktopEvent::Open,
                     _ => return,
                 };

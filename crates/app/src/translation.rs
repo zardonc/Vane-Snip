@@ -115,6 +115,103 @@ impl SelectItem for Choice {
     }
 }
 type Choices = SearchableVec<Choice>;
+
+#[derive(Debug)]
+struct TranslationModelUnconfigured;
+
+impl std::fmt::Display for TranslationModelUnconfigured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("translation_model_unconfigured")
+    }
+}
+
+impl std::error::Error for TranslationModelUnconfigured {}
+
+fn channel_to_picker(channel: TranslationChannel) -> &'static str {
+    match channel {
+        TranslationChannel::Google => "Google",
+        TranslationChannel::Microsoft => "Microsoft",
+        TranslationChannel::Model => "Model",
+        TranslationChannel::DeepLFree => "DeepL Free",
+        TranslationChannel::DeepLPro => "DeepL Pro",
+    }
+}
+
+fn picker_to_channel(value: &str) -> TranslationChannel {
+    match value {
+        "Microsoft" => TranslationChannel::Microsoft,
+        "Model" => TranslationChannel::Model,
+        "DeepL Free" => TranslationChannel::DeepLFree,
+        "DeepL Pro" => TranslationChannel::DeepLPro,
+        _ => TranslationChannel::Google,
+    }
+}
+
+fn picker_choices(items: &[&'static str], locale: Locale) -> Choices {
+    SearchableVec::new(
+        items
+            .iter()
+            .copied()
+            .map(|value| {
+                let label = if LANGUAGES.contains(&value) {
+                    language_label(locale, value)
+                } else if value == "Model" {
+                    vane_core::i18n::Catalog::global()
+                        .text(locale, "translation_model")
+                        .into()
+                } else if value == "DeepL Free" || value == "DeepL Pro" {
+                    vane_core::i18n::Catalog::global()
+                        .text(
+                            locale,
+                            if value == "DeepL Free" {
+                                "provider_deepl_free"
+                            } else {
+                                "provider_deepl_pro"
+                            },
+                        )
+                        .into()
+                } else {
+                    value.into()
+                };
+                Choice { value, label }
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn persist_translation_route(
+    db: &SettingsDatabase,
+    channel: TranslationChannel,
+    from: &str,
+    to: &str,
+    skip_slot_one_for_vision: bool,
+) -> anyhow::Result<vane_core::settings::ApplicationSettings> {
+    if !skip_slot_one_for_vision {
+        if channel == TranslationChannel::Model {
+            let bound = db
+                .model_routes()?
+                .translation
+                .map(|route| route.profile_id)
+                .ok_or_else(|| anyhow::Error::new(TranslationModelUnconfigured))?;
+            db.select_translation_route(TranslationChannel::Model, Some(&bound))?;
+        } else {
+            db.select_translation_route(channel, None)?;
+        }
+    }
+    let mut snapshot = None;
+    db.update_application(|next| {
+        next.translation.alternate_target = resolve_alternate_target(
+            to,
+            &next.translation.target,
+            &next.translation.alternate_target,
+        );
+        next.translation.source = from.into();
+        next.translation.target = to.into();
+        snapshot = Some(next.clone());
+        Ok(())
+    })?;
+    snapshot.ok_or_else(|| anyhow::anyhow!("invalid_request"))
+}
 pub(crate) struct Back;
 impl gpui::EventEmitter<Back> for TranslationView {}
 fn language_label(locale: Locale, code: &str) -> String {
@@ -165,34 +262,7 @@ fn picker(
 ) -> Entity<SelectState<Choices>> {
     cx.new(|cx| {
         SelectState::new(
-            SearchableVec::new(
-                items
-                    .into_iter()
-                    .map(|value| {
-                        let label = if LANGUAGES.contains(&value) {
-                            language_label(locale, value)
-                        } else if value == "Model" {
-                            vane_core::i18n::Catalog::global()
-                                .text(locale, "translation_model")
-                                .into()
-                        } else if value == "DeepL Free" || value == "DeepL Pro" {
-                            vane_core::i18n::Catalog::global()
-                                .text(
-                                    locale,
-                                    if value == "DeepL Free" {
-                                        "provider_deepl_free"
-                                    } else {
-                                        "provider_deepl_pro"
-                                    },
-                                )
-                                .into()
-                        } else {
-                            value.into()
-                        };
-                        Choice { value, label }
-                    })
-                    .collect::<Vec<_>>(),
-            ),
+            picker_choices(&items, locale),
             Some(IndexPath::new(selected)),
             window,
             cx,
@@ -263,16 +333,20 @@ impl TranslationView {
             aligned_paragraph: 0,
         };
         for picker in [&view.from, &view.to, &view.provider] {
-            cx.subscribe(picker, |view, _, _: &SelectEvent<Choices>, cx| {
-                view.persist_preferences(cx);
-                cx.notify();
-            })
+            cx.subscribe_in(
+                picker,
+                window,
+                |view, _, _: &SelectEvent<Choices>, window, cx| {
+                    view.persist_preferences(window, cx);
+                    cx.notify();
+                },
+            )
             .detach();
         }
         view
     }
 
-    fn persist_preferences(&mut self, cx: &App) {
+    fn persist_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pinned {
             return;
         }
@@ -288,42 +362,28 @@ impl TranslationView {
             .selected_value()
             .copied()
             .unwrap_or("zh-CN");
-        let channel = match self
-            .provider
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or("Google")
+        let channel = picker_to_channel(
+            self.provider
+                .read(cx)
+                .selected_value()
+                .copied()
+                .unwrap_or("Google"),
+        );
+        match SettingsDatabase::open(&self.directory)
+            .and_then(|db| persist_translation_route(&db, channel, from, to, false))
         {
-            "Microsoft" => TranslationChannel::Microsoft,
-            "Model" => TranslationChannel::Model,
-            "DeepL Free" => TranslationChannel::DeepLFree,
-            "DeepL Pro" => TranslationChannel::DeepLPro,
-            _ => TranslationChannel::Google,
-        };
-        if let Err(error) = SettingsDatabase::open(&self.directory).and_then(|db| {
-            if channel == TranslationChannel::Model {
-                let bound = db
-                    .model_routes()?
-                    .translation
-                    .map(|route| route.profile_id)
-                    .ok_or_else(|| anyhow::anyhow!("translation_model_unconfigured"))?;
-                db.select_translation_route(TranslationChannel::Model, Some(&bound))?;
-            } else {
-                db.select_translation_route(channel, None)?;
+            Ok(_) => self.status = None,
+            Err(error) => {
+                if error.is::<TranslationModelUnconfigured>()
+                    && let Ok(saved) =
+                        SettingsDatabase::open(&self.directory).and_then(|db| db.load_application())
+                {
+                    let reverted = channel_to_picker(saved.translation.channel);
+                    self.provider
+                        .update(cx, |s, cx| s.set_selected_value(&reverted, window, cx));
+                }
+                self.status = Some(display_error(&error, self.locale));
             }
-            db.update_application(|app| {
-                app.translation.alternate_target = resolve_alternate_target(
-                    to,
-                    &app.translation.target,
-                    &app.translation.alternate_target,
-                );
-                app.translation.source = from.into();
-                app.translation.target = to.into();
-                Ok(())
-            })
-        }) {
-            self.status = Some(display_error(&error, self.locale));
         }
     }
 
@@ -342,19 +402,20 @@ impl TranslationView {
             .copied()
             .find(|v| *v == settings.target)
             .unwrap_or("zh-CN");
-        let provider = match settings.channel {
-            TranslationChannel::Google => "Google",
-            TranslationChannel::Microsoft => "Microsoft",
-            TranslationChannel::Model => "Model",
-            TranslationChannel::DeepLFree => "DeepL Free",
-            TranslationChannel::DeepLPro => "DeepL Pro",
-        };
-        self.from
-            .update(cx, |s, cx| s.set_selected_value(&from, window, cx));
-        self.to
-            .update(cx, |s, cx| s.set_selected_value(&to, window, cx));
-        self.provider
-            .update(cx, |s, cx| s.set_selected_value(&provider, window, cx));
+        let provider = channel_to_picker(settings.channel);
+        let locale = self.locale;
+        self.from.update(cx, |s, cx| {
+            s.set_items(picker_choices(&LANGUAGES, locale), window, cx);
+            s.set_selected_value(&from, window, cx);
+        });
+        self.to.update(cx, |s, cx| {
+            s.set_items(picker_choices(&LANGUAGES[1..], locale), window, cx);
+            s.set_selected_value(&to, window, cx);
+        });
+        self.provider.update(cx, |s, cx| {
+            s.set_items(picker_choices(&PROVIDERS, locale), window, cx);
+            s.set_selected_value(&provider, window, cx);
+        });
     }
 
     fn run(&mut self, image: Option<Raster>, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,10 +487,13 @@ impl TranslationView {
         let directory = self.directory.clone();
         let (send, receive) = async_channel::unbounded::<Event>();
         self.background.dispatch(async move {
-            let prepare = || -> Result<_, String> {
-                let db = SettingsDatabase::open(&directory).map_err(|e| e.to_string())?;
+            let prepare = || -> anyhow::Result<_> {
+                let db = SettingsDatabase::open(&directory)?;
+                let current = db.load_application()?;
+                let vision = image.is_some()
+                    && current.translation.screenshot_mode == ScreenshotTranslationMode::Vision;
                 let mut app = if pinned {
-                    let mut app = db.load_application().map_err(|e| e.to_string())?;
+                    let mut app = current;
                     app.translation.alternate_target = resolve_alternate_target(
                         &to,
                         &app.translation.target,
@@ -440,42 +504,8 @@ impl TranslationView {
                     app.translation.target = to.clone();
                     app
                 } else {
-                    if channel == TranslationChannel::Model {
-                        let bound = db
-                            .model_routes()
-                            .map_err(|e| e.to_string())?
-                            .translation
-                            .map(|route| route.profile_id);
-                        if let Some(profile_id) = bound.as_deref() {
-                            db.select_translation_route(
-                                TranslationChannel::Model,
-                                Some(profile_id),
-                            )
-                            .map_err(|e| e.to_string())?;
-                        } else {
-                            return Err("translation_model_unconfigured".into());
-                        }
-                    } else {
-                        db.select_translation_route(channel, None)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    let mut snapshot = None;
-                    db.update_application(|next| {
-                        next.translation.alternate_target = resolve_alternate_target(
-                            &to,
-                            &next.translation.target,
-                            &next.translation.alternate_target,
-                        );
-                        next.translation.source = from.clone();
-                        next.translation.target = to.clone();
-                        snapshot = Some(next.clone());
-                        Ok(())
-                    })
-                    .map_err(|e| e.to_string())?;
-                    snapshot.ok_or_else(|| "invalid_request".to_owned())?
+                    persist_translation_route(&db, channel, &from, &to, vision)?
                 };
-                let vision = image.is_some()
-                    && app.translation.screenshot_mode == ScreenshotTranslationMode::Vision;
                 if vision {
                     app.translation.channel = TranslationChannel::Model;
                 }
@@ -509,7 +539,7 @@ impl TranslationView {
                     )
                     .await
                 }
-                Err(error) => Err(anyhow::Error::msg(error)),
+                Err(error) => Err(error),
             };
             let _ = send.send(Event::Finished(result)).await;
         });
@@ -611,6 +641,10 @@ fn display_error(error: &anyhow::Error, locale: Locale) -> String {
         vane_core::i18n::Catalog::global()
             .text(locale, "ocr_missing_languages")
             .into()
+    } else if error.is::<TranslationModelUnconfigured>() {
+        vane_core::i18n::Catalog::global()
+            .text(locale, "translation_model_unconfigured")
+            .into()
     } else {
         friendly_error(&error.to_string(), locale)
     }
@@ -618,11 +652,6 @@ fn display_error(error: &anyhow::Error, locale: Locale) -> String {
 
 pub(crate) fn friendly_error(error: &str, locale: Locale) -> String {
     let catalog = vane_core::i18n::Catalog::global();
-    if error == "translation_model_unconfigured" {
-        return catalog
-            .text(locale, "translation_model_unconfigured")
-            .into();
-    }
     let key = format!("service_{error}");
     let text = catalog.text(locale, &key);
     if text == key {

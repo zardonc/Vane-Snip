@@ -50,7 +50,13 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
         db.load_application().unwrap().translation.channel,
         TranslationChannel::Google
     );
-    visual.update(|_, cx| assert!(view.read(cx).status.is_some()));
+    visual.update(|_, cx| {
+        assert!(view.read(cx).status.is_some());
+        assert_eq!(
+            view.read(cx).provider.read(cx).selected_value(),
+            Some(&"Google")
+        );
+    });
 
     // Once a model profile is bound to Slot 1, Model selection persists across reopening.
     db.save_model_profile(&vane_core::config::ModelProfile {
@@ -67,7 +73,6 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
         .unwrap();
     visual.update(|window, cx| {
         view.update(cx, |v, cx| {
-            v.status = None;
             v.provider.update(cx, |state, cx| {
                 state.set_selected_value(&"Model", window, cx);
                 cx.emit(SelectEvent::<Choices>::Confirm(Some("Model")));
@@ -79,6 +84,7 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
         db.load_application().unwrap().translation.channel,
         TranslationChannel::Model
     );
+    visual.update(|_, cx| assert!(view.read(cx).status.is_none()));
     let path = directory.path().to_owned();
     let (reopened, next) = cx.add_window_view(move |w, cx| {
         TranslationView::new(

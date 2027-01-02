@@ -233,17 +233,25 @@ fn profile_entries(
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(
+                        .child({
+                            let unreadable = status == CredentialStatus::Unreadable;
+                            let use_sage = local && !unreadable;
                             div()
                                 .rounded_full()
                                 .px_2()
-                                .bg(rgb(if local { palette.sage } else { palette.peach }))
-                                .text_color(rgb(if local {
+                                .bg(rgb(if use_sage {
+                                    palette.sage
+                                } else {
+                                    palette.peach
+                                }))
+                                .text_color(rgb(if use_sage {
                                     palette.sage_ink
                                 } else {
                                     palette.peach_ink
                                 }))
-                                .child(if local {
+                                .child(if unreadable {
+                                    label(locale, "models_key_unreadable")
+                                } else if local {
                                     label(
                                         locale,
                                         if status == CredentialStatus::Missing {
@@ -254,8 +262,8 @@ fn profile_entries(
                                     )
                                 } else {
                                     label(locale, "models_dpapi_encrypted_remote")
-                                }),
-                        )
+                                })
+                        })
                         .child(
                             Button::new(("model-edit", index))
                                 .rounded_full()
@@ -667,8 +675,14 @@ fn routing_group(
             .id(format!("model-route-{index}")),
         );
         if slot == TaskSlot::Translation
-            && view.settings.current().translation.channel
+            && (view.settings.current().translation.channel
                 != vane_core::settings::TranslationChannel::Model
+                || view
+                    .settings
+                    .model_routes()
+                    .ok()
+                    .and_then(|routes| routes.translation)
+                    .is_none())
         {
             continue;
         }

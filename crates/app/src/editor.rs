@@ -1461,7 +1461,7 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let fit = ((f32::from(viewport.width) - 80.) / self.source.width as f32)
-            .min((f32::from(viewport.height) - 180.) / self.source.height as f32)
+            .min((f32::from(viewport.height) - 204.) / self.source.height as f32)
             .max(0.01);
         self.zoom = (fit * self.zoom_adjust).max(0.01);
         let zoom = self.zoom;
@@ -2873,12 +2873,15 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
+                // GPUI snaps painted quad origins to integer physical pixels.
                 assert!(
                     window.painted_quads().iter().any(|q| (q.bounds.origin.x.0
-                        - f32::from(caret.origin.x) * scale)
-                        .abs()
+                        - (f32::from(caret.origin.x) * scale).round())
+                    .abs()
                         < 0.01
-                        && (q.bounds.origin.y.0 - f32::from(caret.origin.y) * scale).abs() < 0.01
+                        && (q.bounds.origin.y.0 - (f32::from(caret.origin.y) * scale).round())
+                            .abs()
+                            < 0.01
                         && (q.bounds.size.width.0 - scale).abs() < 0.01),
                     "the painted caret matches native input bounds"
                 );

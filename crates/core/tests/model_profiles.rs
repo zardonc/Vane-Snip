@@ -114,6 +114,20 @@ fn switching_translation_slot_away_from_model_unlocks_profile_deletion() {
     db.save_model_profile(&profile).unwrap();
     db.select_translation_route(TranslationChannel::Model, Some("slot-one"))
         .unwrap();
+    let mut routes = db.model_routes().unwrap();
+    routes.translation.as_mut().unwrap().model_override = Some("custom-model".into());
+    db.save_model_routes(&routes).unwrap();
+    db.select_translation_route(TranslationChannel::Model, Some("slot-one"))
+        .unwrap();
+    assert_eq!(
+        db.model_routes()
+            .unwrap()
+            .translation
+            .unwrap()
+            .model_override
+            .as_deref(),
+        Some("custom-model")
+    );
     assert!(db.delete_model_profile("slot-one").is_err());
     db.select_translation_route(TranslationChannel::Google, None)
         .unwrap();

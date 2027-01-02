@@ -411,9 +411,14 @@ impl SettingsDatabase {
                 |row| row.get(0),
             )?;
             anyhow::ensure!(exists, "model route references a missing profile");
+            let model_override = routes
+                .translation
+                .as_ref()
+                .filter(|route| route.profile_id == profile)
+                .and_then(|route| route.model_override.clone());
             routes.translation = Some(ModelRoute {
                 profile_id: profile.into(),
-                model_override: None,
+                model_override,
             });
         } else {
             routes.translation = None;

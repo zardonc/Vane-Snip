@@ -3,6 +3,249 @@ use tokio_util::sync::CancellationToken;
 use vane_core::translation::{QuickProvider, TranslationRequest, TranslationService};
 
 #[tokio::test]
+async fn traditional_chinese_is_distinct_from_simplified() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 8192];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("tl=zh-TW"));
+        let body = r#"[[["繁體","简体"]],null,"zh-CN"]"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let service = TranslationService::quick_at(
+        QuickProvider::Google,
+        format!("http://{address}"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let result = service
+        .translate(
+            TranslationRequest {
+                text: "简体".into(),
+                source: "zh-Hans".into(),
+                target: "zh-TW".into(),
+                alternate_target: "en".into(),
+            },
+            CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.target, "zh-TW");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Microsoft: zh-Hans -> zh-TW stays zh-Hant; zh-HK -> zh-Hant; zh-SG -> zh-Hans.
+    let ms_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ms_addr = ms_listener.local_addr().unwrap();
+    let ms_server = tokio::spawn(async move {
+        for (expected_from, expected_to, answer, detected) in [
+            ("zh-Hans", "zh-Hant", "繁體", "zh-Hans"),
+            ("zh-Hans", "zh-Hant", "繁體", "zh-Hans"),
+            ("zh-Hant", "zh-Hans", "简体", "zh-Hant"),
+        ] {
+            let (mut socket, _) = ms_listener.accept().await.unwrap();
+            let mut buf = [0; 8192];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.contains(&format!("from={expected_from}"))
+                    && req.contains(&format!("to={expected_to}")),
+                "unexpected Microsoft request: {req}"
+            );
+            let body = format!(
+                r#"[{{"translations":[{{"text":"{answer}"}}],"detectedLanguage":{{"language":"{detected}"}}}}]"#
+            );
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let ms = TranslationService::quick_at(
+        QuickProvider::Microsoft,
+        format!("http://{ms_addr}"),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    for (source, target, expected_target) in [
+        ("zh-Hans", "zh-TW", "zh-TW"),
+        ("zh-SG", "zh-HK", "zh-HK"),
+        ("zh-Hant", "zh-CN", "zh-CN"),
+    ] {
+        let result = ms
+            .translate(
+                TranslationRequest {
+                    text: "测试".into(),
+                    source: source.into(),
+                    target: target.into(),
+                    alternate_target: "en".into(),
+                },
+                CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.target, expected_target);
+    }
+    ms_server.await.unwrap();
+
+    // DeepL: zh-Hans -> zh-TW maps to ZH-HANT and zh-Hant-HK -> zh-SG maps to ZH-HANS.
+    let dl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dl_addr = dl_listener.local_addr().unwrap();
+    let dl_server = tokio::spawn(async move {
+        for expected_target in ["ZH-HANT", "ZH-HANS"] {
+            let (mut socket, _) = dl_listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            loop {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                data.extend_from_slice(&buf[..n]);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&data[..end]);
+                    let len = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|v| v.parse::<usize>().ok())
+                        })
+                        .unwrap();
+                    if data.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let body_start = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let payload: serde_json::Value = serde_json::from_slice(&data[body_start..]).unwrap();
+            assert_eq!(payload["source_lang"], "ZH");
+            assert_eq!(payload["target_lang"], expected_target);
+            let body = r#"{"translations":[{"detected_source_language":"ZH","text":"結果"}]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let dl = TranslationService::deepl_at(
+        format!("http://{dl_addr}"),
+        "test-key".into(),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    for (source, target) in [("zh-Hans", "zh-TW"), ("zh-Hant-HK", "zh-SG")] {
+        let result = dl
+            .translate(
+                TranslationRequest {
+                    text: "测试".into(),
+                    source: source.into(),
+                    target: target.into(),
+                    alternate_target: "en".into(),
+                },
+                CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.target, target);
+    }
+    dl_server.await.unwrap();
+}
+
+#[test]
+fn resolve_alternate_target_keeps_target_and_fallback_recoverable() {
+    use vane_core::translation::resolve_alternate_target;
+    // Default settings (target=zh-CN, alternate=en) when user switches target to en:
+    assert_eq!(resolve_alternate_target("en", "zh-CN", "en"), "zh-CN");
+    // Default settings when target stays zh-CN:
+    assert_eq!(resolve_alternate_target("zh-CN", "zh-CN", "en"), "en");
+    // Script equivalence (zh-CN vs zh-Hans) still triggers fallback recovery:
+    assert_eq!(resolve_alternate_target("zh-CN", "zh-CN", "zh-Hans"), "en");
+    // Distinct Chinese scripts cooperate without flipping:
+    assert_eq!(resolve_alternate_target("zh-TW", "zh-CN", "zh-CN"), "zh-CN");
+    // Persisted equal target & alternate both English still recovers to zh-CN:
+    assert_eq!(resolve_alternate_target("en", "en", "en"), "zh-CN");
+    // Persisted equal target & alternate both Chinese still recovers to en:
+    assert_eq!(resolve_alternate_target("zh-CN", "zh-CN", "zh-CN"), "en");
+}
+
+#[tokio::test]
+async fn vision_translation_allows_simplified_and_traditional_chinese_pair() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use vane_core::llm::openai_compatible::OpenAiCompatibleProvider;
+    use vane_core::translation::translate_image_with_model;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = socket.read(&mut bytes).await.unwrap();
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"繁體\"}}]}\n\ndata: [DONE]\n\n";
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let provider = OpenAiCompatibleProvider::new(format!("http://{address}"), "");
+    let result = translate_image_with_model(
+        &provider,
+        "fixture",
+        None,
+        vane_core::translation::ImageTranslationRequest {
+            image: vane_core::ports::Raster {
+                width: 2,
+                height: 2,
+                rgba: vec![255; 16],
+            },
+            source: "auto".into(),
+            target: "zh-CN".into(),
+            alternate_target: "zh-TW".into(),
+        },
+        Duration::from_secs(2),
+        CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, "繁體");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_same_language_uses_configured_alternate() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

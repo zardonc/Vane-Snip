@@ -762,29 +762,82 @@ pub(crate) fn valid_language(value: &str, auto: bool) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// Pick an alternate target distinct from `target` so same-language avoidance stays recoverable.
+pub fn resolve_alternate_target(target: &str, saved_target: &str, saved_alternate: &str) -> String {
+    if !same_language(target, saved_alternate) {
+        return saved_alternate.to_owned();
+    }
+    if !same_language(target, saved_target) {
+        return saved_target.to_owned();
+    }
+    if target
+        .split('-')
+        .next()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case("en"))
+    {
+        "zh-CN".to_owned()
+    } else {
+        "en".to_owned()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChineseScript {
+    Simplified,
+    Traditional,
+}
+
+fn chinese_script(value: &str) -> Option<ChineseScript> {
+    let mut parts = value.split('-');
+    if !parts.next()?.eq_ignore_ascii_case("zh") {
+        return None;
+    }
+    parts.find_map(|part| {
+        if ["Hans", "CN", "SG"]
+            .iter()
+            .any(|v| part.eq_ignore_ascii_case(v))
+        {
+            Some(ChineseScript::Simplified)
+        } else if ["Hant", "TW", "HK", "MO"]
+            .iter()
+            .any(|v| part.eq_ignore_ascii_case(v))
+        {
+            Some(ChineseScript::Traditional)
+        } else {
+            None
+        }
+    })
+}
+
 fn same_language(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-        || a.split('-')
-            .next()
-            .unwrap_or(a)
-            .eq_ignore_ascii_case(b.split('-').next().unwrap_or(b))
+    let primary_a = a.split('-').next().unwrap_or(a);
+    let primary_b = b.split('-').next().unwrap_or(b);
+    if !primary_a.eq_ignore_ascii_case(primary_b) {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (chinese_script(a), chinese_script(b)) {
+        return a == b;
+    }
+    true
 }
 
 fn microsoft_language(language: &str) -> &str {
-    if language.eq_ignore_ascii_case("zh-CN") {
-        "zh-Hans"
-    } else if language.eq_ignore_ascii_case("zh-TW") {
-        "zh-Hant"
-    } else {
-        language
+    match chinese_script(language) {
+        Some(ChineseScript::Simplified) => "zh-Hans",
+        Some(ChineseScript::Traditional) => "zh-Hant",
+        None => language,
     }
 }
 
 fn deepl_target(language: &str) -> String {
+    match chinese_script(language) {
+        Some(ChineseScript::Simplified) => return "ZH-HANS".into(),
+        Some(ChineseScript::Traditional) => return "ZH-HANT".into(),
+        None => {}
+    }
     let upper = language.to_ascii_uppercase();
     match upper.as_str() {
-        "ZH" | "ZH-CN" | "ZH-HANS" => "ZH-HANS".into(),
-        "ZH-TW" | "ZH-HK" | "ZH-HANT" => "ZH-HANT".into(),
+        "ZH" => "ZH-HANS".into(),
         "EN" => "EN-US".into(),
         _ => upper,
     }

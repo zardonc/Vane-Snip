@@ -21,6 +21,11 @@ impl std::fmt::Display for MissingOcrLanguages {
 }
 impl std::error::Error for MissingOcrLanguages {}
 pub struct WindowsOcr;
+/// The sole available OCR engine. Both recognition and translation resolve it
+/// here until a configurable engine registry is introduced.
+pub(crate) fn active_text_engine() -> std::sync::Arc<dyn TextEngine> {
+    std::sync::Arc::new(WindowsOcr)
+}
 struct Apartment;
 impl Apartment {
     fn new() -> anyhow::Result<Self> {

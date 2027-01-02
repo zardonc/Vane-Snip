@@ -209,10 +209,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                             .delete_model_profile(&id)
                                             .map_err(|e| e.to_string())
                                             .and_then(|_| credentials(view)?.clear(&id));
+                                        let ok = result.is_ok();
                                         view.model_notice = Some(match result {
                                             Ok(()) => label(locale, "已删除", "Deleted").into(),
                                             Err(error) => error,
                                         });
+                                        if ok {
+                                            crate::recognition::notify_settings_changed(cx);
+                                        }
                                         if view.model_draft.as_ref().is_some_and(|p| p.id == id) {
                                             view.model_draft = None;
                                         }
@@ -803,9 +807,13 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                 view.model_draft = Some(profile);
                                 Ok::<(), String>(())
                             })();
+                            let ok = result.is_ok();
                             view.model_notice = Some(result.err().unwrap_or_else(|| {
                                 label(locale, "档案已保存", "Profile saved").into()
                             }));
+                            if ok {
+                                crate::recognition::notify_settings_changed(cx);
+                            }
                             cx.notify();
                         });
                     }),

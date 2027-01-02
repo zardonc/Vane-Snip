@@ -49,6 +49,7 @@ pub struct Shell {
     pub(crate) language: LocalePreference,
     catalog: Catalog,
     system_language: String,
+    #[cfg_attr(test, allow(dead_code))]
     status: &'static str,
     pub(crate) background: Rc<Background>,
     pub(crate) settings: SettingsService,
@@ -75,6 +76,9 @@ pub struct Shell {
     _visibility: Subscription,
     pub(crate) model_notice: Option<String>,
     pub(crate) model_probe_notice: Option<String>,
+    pub(crate) recognition_notice: Option<String>,
+    pub(crate) recognition_name_drafts: std::collections::HashMap<u64, String>,
+    pub(crate) last_recognition_preset_id: u64,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
     _appearance: Subscription,
@@ -90,6 +94,12 @@ impl Shell {
             .initialize_bindings(services.settings.current());
         let focus = cx.focus_handle();
         let result = services.background.dispatch(async { "worker_ready" });
+        #[cfg(test)]
+        let startup = {
+            let _ = result.recv_blocking();
+            Task::ready(())
+        };
+        #[cfg(not(test))]
         let startup = cx.spawn(async move |this, cx| {
             if let Ok(status) = result.recv().await {
                 let _ = this.update(cx, |view, cx| {
@@ -138,6 +148,9 @@ impl Shell {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |view, cx| match event {
                         DesktopEvent::Capture => view.request_capture(window, cx),
+                        DesktopEvent::CaptureRecognize => {
+                            view.request_capture_auto_recognize(window, cx)
+                        }
                         DesktopEvent::Fullscreen => {
                             view.request_capture_mode(CaptureMode::Fullscreen, window, cx)
                         }
@@ -201,6 +214,9 @@ impl Shell {
             _visibility,
             model_notice: None,
             model_probe_notice: None,
+            recognition_notice: None,
+            recognition_name_drafts: Default::default(),
+            last_recognition_preset_id: 0,
             model_probe_generation: 0,
             model_probe_cancel: None,
             tray: services.tray,
@@ -297,14 +313,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_capture_with_translation(mode, false, window, cx);
+        self.request_capture_with_options(mode, false, false, window, cx);
     }
     fn request_capture_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_capture_with_translation(CaptureMode::Region, true, window, cx);
+        self.request_capture_with_options(CaptureMode::Region, false, true, window, cx);
     }
-    fn request_capture_with_translation(
+    pub(crate) fn request_capture_auto_recognize(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_capture_with_options(CaptureMode::Region, true, false, window, cx);
+    }
+    fn request_capture_with_options(
         &mut self,
         mode: CaptureMode,
+        auto_recognize: bool,
         translate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -331,6 +355,7 @@ impl Shell {
         let main_window = window.window_handle();
         let options = overlay::CaptureOptions {
             mode,
+            auto_recognize,
             cursor,
             preferences: self.settings.current().clone(),
             events: Some(self.tray.sender()),
@@ -480,7 +505,7 @@ impl Shell {
             Ok(image) => Some(crate::recognition::recognize_input(
                 request,
                 image,
-                vane_core::recognition::RecognitionMode::Text,
+                crate::recognition::configured_settings(cx).default_mode(),
                 self.background.clone(),
                 self.locale(),
                 cx,

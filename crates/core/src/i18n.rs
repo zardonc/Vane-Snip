@@ -40,6 +40,7 @@ impl Catalog {
             Window => "key_window",
             Translate => "key_translate",
             Settings => "settings",
+            CaptureRecognize => "key_capture_recognize",
             Copy => "copy",
             Save => "save",
             Recognize => "recognize",

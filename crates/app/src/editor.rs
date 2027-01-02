@@ -321,6 +321,7 @@ pub struct Editor {
     pub(super) carets: Vec<(usize, Point)>,
     ignore_annotations: bool,
     show_styles: bool,
+    preset_choices: Vec<(String, RecognitionMode)>,
 }
 impl Editor {
     fn new(
@@ -333,8 +334,14 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        crate::recognition::ensure_settings_revision(cx);
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<crate::recognition::RecognitionSettingsChanged>(|view, cx| {
+            view.preset_choices = crate::recognition::preset_choices(cx, view.locale);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
@@ -383,6 +390,7 @@ impl Editor {
             carets: Vec::new(),
             ignore_annotations: false,
             show_styles: false,
+            preset_choices: crate::recognition::preset_choices(cx, locale),
         };
         view.discover_fonts(cx);
         view
@@ -400,6 +408,7 @@ impl Editor {
                 self.preview = preview;
                 self.document = EditorDocument::default();
                 self.locale = locale;
+                self.preset_choices = crate::recognition::preset_choices(cx, locale);
                 self.styles = cx.global::<Editors>().styles.clone();
                 self.selected = None;
                 self.editing = None;
@@ -1224,6 +1233,8 @@ impl Editor {
         let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
+        let recognize_auto = self.text("recognition_auto");
+        let choices = self.preset_choices.clone();
         let translate = if self.locale == Locale::Chinese {
             "截图翻译"
         } else {
@@ -1241,29 +1252,48 @@ impl Editor {
                 )
                 .disabled(self.busy)
                 .on_click(cx.listener(|v, _, w, cx| {
-                    v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                    let mode = crate::recognition::configured_settings(cx).default_mode();
+                    v.export(ExportAction::Recognize(mode), w, cx)
                 })),
             )
             .dropdown_menu(move |menu, _, _| {
                 let text = menu_weak.clone();
+                let auto = menu_weak.clone();
                 let qr = menu_weak.clone();
                 let toggle = menu_weak.clone();
                 let translation = menu_weak.clone();
-                menu.item(
-                    PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
-                        let _ = text.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
-                        });
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
-                        let _ = qr.update(cx, |v, cx| {
-                            v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
-                        });
-                    }),
-                )
-                .item(PopupMenuItem::new(translate).on_click(move |_, w, cx| {
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(recognize_auto.clone()).on_click(move |_, w, cx| {
+                            let _ = auto.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Auto), w, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_text.clone()).on_click(move |_, w, cx| {
+                            let _ = text.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Text), w, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(recognize_qr.clone()).on_click(move |_, w, cx| {
+                            let _ = qr.update(cx, |v, cx| {
+                                v.export(ExportAction::Recognize(RecognitionMode::Qr), w, cx)
+                            });
+                        }),
+                    );
+                for (label, mode) in &choices {
+                    let choice = menu_weak.clone();
+                    let mode = *mode;
+                    menu =
+                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, w, cx| {
+                            let _ = choice
+                                .update(cx, |v, cx| v.export(ExportAction::Recognize(mode), w, cx));
+                        }));
+                }
+                menu.item(PopupMenuItem::new(translate).on_click(move |_, w, cx| {
                     let _ =
                         translation.update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
                 }))
@@ -1532,6 +1562,15 @@ impl Render for Editor {
                         )
                         .disabled(self.busy)
                         .on_click(cx.listener(|v, _, w, cx| v.export(ExportAction::Save, w, cx))),
+                    )
+                    .child(
+                        gpui_kit::component::button::Toggle::new("ignore-visible-annotations")
+                            .label(self.text("editor_ignore_annotations"))
+                            .checked(self.ignore_annotations)
+                            .on_click(cx.listener(|v, checked, _, cx| {
+                                v.ignore_annotations = *checked;
+                                cx.notify();
+                            })),
                     )
                     .child(recognition),
             );

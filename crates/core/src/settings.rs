@@ -65,6 +65,7 @@ pub struct ApplicationSettings {
     pub save_directory: Option<std::path::PathBuf>,
     pub bindings: Vec<Binding>,
     pub translation: TranslationSettings,
+    pub recognition: crate::recognition::RecognitionSettings,
 }
 impl ApplicationSettings {
     pub fn binding(&self, action: ShortcutAction) -> Option<Shortcut> {
@@ -109,8 +110,19 @@ impl SettingsService {
                 && crate::translation::valid_language(&translation.alternate_target, false),
             "Invalid translation language"
         );
-        let mut next = self.current.clone();
+        let mut next = self.database.load_application()?;
         next.translation = translation;
+        self.database.save_application(&next)?;
+        self.current = next;
+        Ok(())
+    }
+    pub fn save_recognition(
+        &mut self,
+        recognition: crate::recognition::RecognitionSettings,
+    ) -> anyhow::Result<()> {
+        recognition.validate()?;
+        let mut next = self.database.load_application()?;
+        next.recognition = recognition;
         self.database.save_application(&next)?;
         self.current = next;
         Ok(())
@@ -119,7 +131,7 @@ impl SettingsService {
         if !directory.is_absolute() {
             return Err(Feedback::AbsoluteSaveDirectory.into());
         }
-        let mut next = self.current.clone();
+        let mut next = self.database.load_application()?;
         next.save_directory = Some(directory);
         self.database.save_application(&next)?;
         self.current = next;
@@ -131,6 +143,7 @@ impl SettingsService {
         action: ShortcutAction,
         key: Option<Shortcut>,
     ) -> anyhow::Result<()> {
+        self.current = self.database.load_application()?;
         let key = key
             .map(|key| Shortcut::record(&key.key, key.modifiers, action))
             .transpose()?;
@@ -171,7 +184,7 @@ impl SettingsService {
         scope: FullscreenScope,
         output: FullscreenOutput,
     ) -> anyhow::Result<()> {
-        let mut next = self.current.clone();
+        let mut next = self.database.load_application()?;
         next.fullscreen_scope = scope;
         next.fullscreen_output = output;
         self.database.save_application(&next)?;

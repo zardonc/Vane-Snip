@@ -174,4 +174,82 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
             Some(&"Google")
         );
     });
+    for _ in 0..2 {
+        // Simulate a legacy external write after opening, then exercise run()
+        // and Retranslate. Empty input keeps this independent of the network.
+        legacy_db
+            .update_application(|app| {
+                app.translation.channel = TranslationChannel::Model;
+                Ok(())
+            })
+            .unwrap();
+        legacy_cx.update(|window, cx| legacy_view.update(cx, |v, cx| v.run(None, window, cx)));
+        legacy_cx.run_until_parked();
+        assert_eq!(
+            legacy_db.load_application().unwrap().translation.channel,
+            TranslationChannel::Google
+        );
+        legacy_cx.update(|_, cx| {
+            assert_ne!(
+                legacy_view.read(cx).status.as_deref(),
+                Some(
+                    vane_core::i18n::Catalog::global()
+                        .text(Locale::English, "translation_model_unconfigured")
+                )
+            );
+        });
+    }
+}
+#[gpui::test]
+fn round8_translation_controls_fit_720_and_center_selects(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_owned();
+    let (view, visual) = cx.add_window_view(move |w, cx| {
+        TranslationView::new(
+            path,
+            Rc::new(Background::new().unwrap()),
+            Locale::English,
+            w,
+            cx,
+        )
+    });
+    let handle = visual.update(|w, _| w.window_handle());
+    visual.simulate_window_resize(handle, gpui::size(px(720.), px(620.)));
+    for embedded in [false, true] {
+        visual.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.embedded = embedded;
+                v.options_open = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            for id in [
+                if embedded {
+                    "translation-back"
+                } else {
+                    "pin-translation"
+                },
+                "translation-options",
+                "translate",
+                "copy-translation",
+                "translation-from",
+                "translation-to",
+                "swap-languages",
+            ] {
+                let bounds = w.find(id).bounds();
+                assert!(
+                    bounds.origin.x >= px(0.) && bounds.right() <= px(720.),
+                    "{id}: {bounds:?}"
+                );
+            }
+            let from = w.find("translation-from").bounds();
+            let to = w.find("translation-to").bounds();
+            let swap = w.find("swap-languages").bounds();
+            assert_eq!(from.size, gpui::size(px(224.), px(32.)));
+            assert_eq!(from.center().y, to.center().y);
+            assert_eq!(from.center().y, swap.center().y);
+        });
+    }
 }

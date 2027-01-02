@@ -21,6 +21,7 @@ mod secret_buffer;
 mod secret_input;
 mod settings_center;
 mod shell;
+mod text_highlighting;
 mod translation;
 mod window_capture;
 mod windows_credentials;
@@ -51,6 +52,7 @@ fn main() -> anyhow::Result<()> {
             .with_assets(assets::AppAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
+                text_highlighting::init(cx);
                 let result = recognition::native_smoke(raster, cx);
                 cx.spawn(async move |cx| match result.await {
                     Ok(()) => cx.update(|cx| cx.quit()),
@@ -88,6 +90,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            text_highlighting::init(cx);
             cx.set_global(recognition::RecognitionDataDirectory(data.clone()));
             cx.set_global(translation::TranslationDirectory(data.clone()));
             cx.set_global(editor::RecognitionHook(recognition::recognize_input));

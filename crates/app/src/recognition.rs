@@ -1,4 +1,7 @@
 //! Independent ephemeral recognition windows; entry point also accepts sanitized editor rasters.
+use crate::text_highlighting::dark_code_highlighter;
+#[cfg(test)]
+use crate::text_highlighting::dark_code_highlights;
 use crate::windows_credentials::WindowsCredentials;
 use crate::{shell::pill, windows_ocr::active_text_engine};
 use gpui::{
@@ -137,99 +140,6 @@ fn remember_mode(mode: RecognitionMode, cx: &App) {
     if let Err(error) = result {
         eprintln!("Unable to save recognition choice: {error}");
     }
-}
-
-fn dark_code_highlights(
-    block: &gpui_kit::base::text::CodeBlock,
-) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
-    use std::sync::LazyLock;
-    use syntect::{
-        parsing::{ParseState, ScopeStack, SyntaxSet},
-        util::LinesWithEndings,
-    };
-    static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-    let Some(lang) = block.lang() else {
-        return Vec::new();
-    };
-    let syntax = SYNTAXES
-        .find_syntax_by_token(lang.as_ref())
-        .or_else(|| SYNTAXES.find_syntax_by_extension(lang.as_ref()));
-    let Some(syntax) = syntax else {
-        return Vec::new();
-    };
-    let mut state = ParseState::new(syntax);
-    let mut stack = ScopeStack::new();
-    let mut spans = Vec::new();
-    let mut offset = 0usize;
-    let source = block.code();
-    for line in LinesWithEndings::from(source.as_ref()) {
-        if line.len() > 10_000 {
-            offset += line.len();
-            continue;
-        }
-        let Ok(ops) = state.parse_line(line, &SYNTAXES) else {
-            offset += line.len();
-            continue;
-        };
-        let mut cursor = 0usize;
-        for (at, op) in ops {
-            let at = at.min(line.len());
-            if at > cursor
-                && let Some(color) = dark_scope_color(&stack)
-            {
-                spans.push((
-                    (offset + cursor)..(offset + at),
-                    gpui::HighlightStyle {
-                        color: Some(rgb(color).into()),
-                        ..Default::default()
-                    },
-                ));
-            }
-            let _ = stack.apply(&op);
-            cursor = at;
-        }
-        if line.len() > cursor
-            && let Some(color) = dark_scope_color(&stack)
-        {
-            spans.push((
-                (offset + cursor)..(offset + line.len()),
-                gpui::HighlightStyle {
-                    color: Some(rgb(color).into()),
-                    ..Default::default()
-                },
-            ));
-        }
-        offset += line.len();
-    }
-    spans
-}
-
-fn dark_scope_color(stack: &syntect::parsing::ScopeStack) -> Option<u32> {
-    for scope in stack.as_slice().iter().rev() {
-        let name = scope.build_string();
-        if name.starts_with("comment") {
-            return Some(0x8b949e);
-        }
-        if name.starts_with("string") {
-            return Some(0xa5d6ff);
-        }
-        if name.starts_with("keyword") || name.starts_with("storage") {
-            return Some(0xff7b72);
-        }
-        if name.starts_with("constant.numeric") || name.starts_with("constant.language") {
-            return Some(0x79c0ff);
-        }
-        if name.starts_with("entity.name.function") || name.starts_with("support.function") {
-            return Some(0xd2a8ff);
-        }
-        if name.starts_with("entity.name.type")
-            || name.starts_with("support.type")
-            || name.starts_with("entity.name.struct")
-        {
-            return Some(0xffa657);
-        }
-    }
-    None
 }
 
 pub(crate) fn model_error_message(error: &vane_core::llm::LlmError, locale: Locale) -> String {
@@ -554,10 +464,12 @@ pub fn native_smoke(raster: Raster, cx: &mut App) -> Task<anyhow::Result<()>> {
 }
 impl ResultWindow {
     fn new(input_request: u64, input: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::text_highlighting::init(cx);
         let (raster, mode, background, locale) = input;
         let weak = cx.entity().downgrade();
         let focus = cx.focus_handle();
-        let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
+        let source_editor =
+            cx.new(|cx| crate::text_highlighting::source_state("markdown", window, cx));
         ensure_settings_revision(cx);
         cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
             .detach();
@@ -1224,8 +1136,9 @@ impl Render for ResultWindow {
                 let sync_key = (self.output_revision, language.clone());
                 if self.synced_source.as_ref() != Some(&sync_key) {
                     if self.source_editor.read(cx).language_name().as_str() != language {
-                        self.source_editor =
-                            cx.new(|cx| EditorState::new(window, cx).language(language));
+                        self.source_editor = cx.new(|cx| {
+                            crate::text_highlighting::source_state(&language, window, cx)
+                        });
                     }
                     self.source_editor
                         .update(cx, |editor, cx| editor.set_value(source, window, cx));
@@ -1267,30 +1180,21 @@ impl Render for ResultWindow {
                                     v.bg(rgb(p.canvas))
                                 })
                                 .child(if code {
-                                    let mut code_block = gpui::StyleRefinement::default()
-                                        .bg(rgb(0x1f2329))
-                                        .text_color(rgb(vane_core::theme::CODE_STAGE_INK));
-                                    code_block.corner_radii.top_left = Some(px(12.).into());
-                                    code_block.corner_radii.top_right = Some(px(12.).into());
-                                    code_block.corner_radii.bottom_left = Some(px(12.).into());
-                                    code_block.corner_radii.bottom_right = Some(px(12.).into());
-                                    let style = gpui_kit::base::TextViewStyle::default()
-                                        .with_foreground(
-                                            rgb(vane_core::theme::CODE_STAGE_INK).into(),
-                                        )
-                                        .with_muted_foreground(rgb(0x9aa2ac).into())
-                                        .with_code_background(rgb(0x1f2329).into())
-                                        .with_border(rgb(0x2d323b).into())
-                                        .with_code_block(code_block)
-                                        .with_dark(true);
-                                    gpui_kit::base::TextView::markdown(
+                                    let style = code_stage_style();
+                                    let view = gpui_kit::base::TextView::markdown(
                                         "recognized-ai",
                                         output.text.clone(),
                                     )
                                     .style(style)
-                                    .code_block_highlighter(dark_code_highlights)
+                                    .shared_code_block_highlighter(dark_code_highlighter())
                                     .selectable(true)
-                                    .into_any_element()
+                                    .on_link_click(|_, _, _, _| {});
+                                    #[cfg(test)]
+                                    let view = {
+                                        use gpui_kit::test::TestSupportExt;
+                                        div().id("code-stage-markdown").child(view).test_support()
+                                    };
+                                    view.into_any_element()
                                 } else {
                                     TextView::markdown("recognized-ai", output.text.clone())
                                         .selectable(true)
@@ -2282,3 +2186,28 @@ mod tests {
 #[cfg(test)]
 #[path = "recognition_review_tests.rs"]
 mod review_tests;
+
+fn code_stage_style() -> gpui_kit::base::TextViewStyle {
+    let mut code_block = gpui::StyleRefinement::default()
+        .bg(rgb(vane_core::theme::CODE_BLOCK_BG))
+        .text_color(rgb(vane_core::theme::CODE_STAGE_INK));
+    code_block.corner_radii.top_left = Some(px(12.).into());
+    code_block.corner_radii.top_right = Some(px(12.).into());
+    code_block.corner_radii.bottom_left = Some(px(12.).into());
+    code_block.corner_radii.bottom_right = Some(px(12.).into());
+    gpui_kit::base::TextViewStyle::default()
+        .with_foreground(rgb(vane_core::theme::CODE_STAGE_INK).into())
+        .with_muted_foreground(rgb(vane_core::theme::CODE_STAGE_MUTED).into())
+        .with_link(rgb(vane_core::theme::CODE_STRING).into())
+        .with_link_hover(rgb(vane_core::theme::CODE_CONSTANT).into())
+        .with_inline_code(gpui::HighlightStyle {
+            color: Some(rgb(vane_core::theme::CODE_STAGE_INK).into()),
+            background_color: Some(rgb(vane_core::theme::CODE_BLOCK_BG).into()),
+            ..Default::default()
+        })
+        .with_selection(rgb(vane_core::theme::CODE_STAGE_MUTED).opacity(0.25).into())
+        .with_code_background(rgb(vane_core::theme::CODE_BLOCK_BG).into())
+        .with_border(rgb(vane_core::theme::CODE_STAGE_BORDER).into())
+        .with_code_block(code_block)
+        .with_dark(true)
+}

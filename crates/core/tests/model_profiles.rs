@@ -151,3 +151,62 @@ fn switching_translation_slot_away_from_model_unlocks_profile_deletion() {
     db.delete_model_profile("slot-one").unwrap();
     assert!(db.model_profiles().unwrap().is_empty());
 }
+#[test]
+fn round8_legacy_translation_execution_repairs_channel() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = vane_core::config::SettingsDatabase::open(directory.path()).unwrap();
+    db.update_application(|app| {
+        app.translation.channel = vane_core::settings::TranslationChannel::Model;
+        Ok(())
+    })
+    .unwrap();
+    // This is the same transaction used by an unpinned TranslationView::run.
+    let app = db
+        .save_translation_preferences(None, "auto", "zh-CN")
+        .unwrap();
+    assert_eq!(
+        app.translation.channel,
+        vane_core::settings::TranslationChannel::Google
+    );
+    assert_eq!(
+        db.load_application().unwrap().translation.channel,
+        app.translation.channel
+    );
+}
+
+#[test]
+fn round8_invalid_languages_do_not_change_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = vane_core::config::SettingsDatabase::open(directory.path()).unwrap();
+    let before = db.load_application().unwrap();
+    assert!(
+        db.save_translation_preferences(None, "auto", "invalid")
+            .is_err()
+    );
+    assert!(
+        db.save_translation_preferences(None, "invalid", "zh-CN")
+            .is_err()
+    );
+    assert_eq!(db.load_application().unwrap(), before);
+}
+
+#[test]
+fn round8_channel_only_preserves_default_languages_and_typed_rejection() {
+    use vane_core::settings::TranslationChannel;
+    let directory = tempfile::tempdir().unwrap();
+    let db = vane_core::config::SettingsDatabase::open(directory.path()).unwrap();
+    db.save_translation_preferences(None, "fr", "ja").unwrap();
+    let app = db
+        .save_translation_channel(Some(TranslationChannel::Microsoft))
+        .unwrap();
+    assert_eq!(app.translation.source, "fr");
+    assert_eq!(app.translation.target, "ja");
+    let error = db
+        .save_translation_channel(Some(TranslationChannel::Model))
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vane_core::llm::LlmError>(),
+        Some(vane_core::llm::LlmError::Unconfigured)
+    ));
+    assert_eq!(db.load_application().unwrap(), app);
+}

@@ -1,6 +1,6 @@
 //! Ephemeral text and screenshot translation workspace.
 use crate::configured_translation::configured_service;
-use crate::{shell::pill, windows_ocr::active_text_engine};
+use crate::windows_ocr::active_text_engine;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, Global, Render, Task, WeakEntity, Window, div,
     prelude::*, px, rgb,
@@ -116,17 +116,6 @@ impl SelectItem for Choice {
 }
 type Choices = SearchableVec<Choice>;
 
-#[derive(Debug)]
-struct TranslationModelUnconfigured;
-
-impl std::fmt::Display for TranslationModelUnconfigured {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("translation_model_unconfigured")
-    }
-}
-
-impl std::error::Error for TranslationModelUnconfigured {}
-
 fn channel_to_picker(channel: TranslationChannel) -> &'static str {
     match channel {
         TranslationChannel::Google => "Google",
@@ -236,6 +225,7 @@ pub struct TranslationView {
     last_auto_source: Option<String>,
     pub(crate) embedded: bool,
     aligned_paragraph: usize,
+    options_open: bool,
 }
 
 fn picker(
@@ -269,7 +259,10 @@ impl TranslationView {
             .detach();
         let (settings, effective_channel) = match SettingsDatabase::open(&directory) {
             Ok(db) => {
-                let settings = db.load_application().unwrap_or_default().translation;
+                let settings = db
+                    .save_translation_channel(None)
+                    .unwrap_or_default()
+                    .translation;
                 let channel = picker_to_channel(fallback_channel_picker(&db));
                 (settings, channel)
             }
@@ -313,6 +306,7 @@ impl TranslationView {
             last_auto_source: None,
             embedded: false,
             aligned_paragraph: 0,
+            options_open: false,
         };
         for picker in [&view.from, &view.to] {
             cx.subscribe_in(
@@ -365,18 +359,6 @@ impl TranslationView {
         if self.pinned {
             return;
         }
-        let from = self
-            .from
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or("auto");
-        let to = self
-            .to
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or("zh-CN");
         let channel = picker_to_channel(
             self.provider
                 .read(cx)
@@ -385,22 +367,16 @@ impl TranslationView {
                 .unwrap_or("Google"),
         );
         match SettingsDatabase::open(&self.directory)
-            .and_then(|db| db.save_translation_preferences(Some(channel), from, to))
+            .and_then(|db| db.save_translation_channel(Some(channel)))
         {
             Ok(_) => self.status = None,
             Err(error) => {
-                let unconfigured = error.to_string().contains("translation_model_unconfigured");
-                if unconfigured && let Ok(db) = SettingsDatabase::open(&self.directory) {
+                if let Ok(db) = SettingsDatabase::open(&self.directory) {
                     let reverted = fallback_channel_picker(&db);
                     self.provider
                         .update(cx, |s, cx| s.set_selected_value(&reverted, window, cx));
-                    self.status = Some(display_error(
-                        &anyhow::Error::new(TranslationModelUnconfigured),
-                        self.locale,
-                    ));
-                } else {
-                    self.status = Some(display_error(&error, self.locale));
                 }
+                self.status = Some(display_error(&error, self.locale));
             }
         }
     }
@@ -408,7 +384,10 @@ impl TranslationView {
     fn reload_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings, provider) = match SettingsDatabase::open(&self.directory) {
             Ok(db) => {
-                let settings = db.load_application().unwrap_or_default().translation;
+                let settings = db
+                    .save_translation_channel(None)
+                    .unwrap_or_default()
+                    .translation;
                 let provider = fallback_channel_picker(&db);
                 (settings, provider)
             }
@@ -600,18 +579,6 @@ impl TranslationView {
                             }
                             Event::Finished(result) => {
                                 view.cancellation = None;
-                                if let Err(error) = &result
-                                    && (error.is::<TranslationModelUnconfigured>()
-                                        || error
-                                            .to_string()
-                                            .contains("translation_model_unconfigured"))
-                                    && let Ok(db) = SettingsDatabase::open(&view.directory)
-                                {
-                                    let reverted = fallback_channel_picker(&db);
-                                    view.provider.update(cx, |s, cx| {
-                                        s.set_selected_value(&reverted, window, cx)
-                                    });
-                                }
                                 view.status =
                                     result.err().map(|error| display_error(&error, view.locale));
                             }
@@ -671,7 +638,10 @@ fn display_error(error: &anyhow::Error, locale: Locale) -> String {
         vane_core::i18n::Catalog::global()
             .text(locale, "ocr_missing_languages")
             .into()
-    } else if error.is::<TranslationModelUnconfigured>() {
+    } else if error
+        .downcast_ref::<vane_core::llm::LlmError>()
+        .is_some_and(|e| matches!(e, vane_core::llm::LlmError::Unconfigured))
+    {
         vane_core::i18n::Catalog::global()
             .text(locale, "translation_model_unconfigured")
             .into()
@@ -741,6 +711,8 @@ impl Render for TranslationView {
             .child(
                 div()
                     .h(px(56.))
+                    .flex_shrink_0()
+                    .debug_selector(|| "translation-header".into())
                     .px_4()
                     .flex()
                     .items_center()
@@ -785,41 +757,45 @@ impl Render for TranslationView {
                             cx.notify();
                         })),
                     )
-                    .child(Select::new(&self.from).w(px(116.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_sm()
+                            .child(format!(
+                                "{} → {}",
+                                language_label(
+                                    self.locale,
+                                    self.from
+                                        .read(cx)
+                                        .selected_value()
+                                        .copied()
+                                        .unwrap_or("auto")
+                                ),
+                                language_label(
+                                    self.locale,
+                                    self.to
+                                        .read(cx)
+                                        .selected_value()
+                                        .copied()
+                                        .unwrap_or("zh-CN")
+                                )
+                            )),
+                    )
                     .child(
                         crate::shell::icon_pill(
-                            "swap-languages",
-                            gpui_kit::assets::IconName::ArrowLeftRight,
-                            text("swap_languages"),
+                            "translation-options",
+                            gpui_kit::assets::IconName::Settings,
+                            text("translation_options"),
                             p,
                             cx,
                         )
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            let source =
-                                v.from.read(cx).selected_value().copied().unwrap_or("auto");
-                            let target = v.to.read(cx).selected_value().copied().unwrap_or("zh-CN");
-                            let source = if source == "auto" {
-                                v.actual_languages
-                                    .as_ref()
-                                    .map(|(s, _)| s.as_str())
-                                    .unwrap_or("en")
-                            } else {
-                                source
-                            };
-                            let mut source = normalize_detected_language(source);
-                            if source == target {
-                                source = if target == "en" { "zh-CN" } else { "en" };
-                            }
-                            v.from
-                                .update(cx, |s, cx| s.set_selected_value(&target, w, cx));
-                            v.to.update(cx, |s, cx| s.set_selected_value(&source, w, cx));
-                            v.persist_language_selection(cx);
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.options_open = !v.options_open;
                             cx.notify();
                         })),
                     )
-                    .child(Select::new(&self.to).w(px(116.)))
-                    .child(Select::new(&self.provider).w(px(138.)))
-                    .child(div().flex_1())
                     .when(self.cancellation.is_some(), |v| {
                         v.child(
                             crate::shell::icon_pill(
@@ -839,24 +815,107 @@ impl Render for TranslationView {
                     })
                     .when(self.cancellation.is_none(), |v| {
                         v.child(
-                            pill("translate", text("translate_again"), false, p, cx).on_click(
-                                cx.listener(|v, _, w, cx| {
-                                    invalidate_window_input(w.window_handle(), cx);
-                                    v.run(None, w, cx);
-                                }),
-                            ),
+                            crate::shell::icon_pill(
+                                "translate",
+                                gpui_kit::assets::IconName::RefreshCw,
+                                text("translate_again"),
+                                p,
+                                cx,
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                invalidate_window_input(w.window_handle(), cx);
+                                v.run(None, w, cx);
+                            })),
                         )
                     })
                     .child(
-                        pill("copy-translation", text("copy_translation"), true, p, cx).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    v.output_text.clone(),
-                                ));
-                            }),
-                        ),
+                        crate::shell::active_icon_pill(
+                            "copy-translation",
+                            gpui_kit::assets::IconName::Copy,
+                            text("copy_translation"),
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                v.output_text.clone(),
+                            ));
+                        })),
                     ),
             )
+            .when(self.options_open, |v| {
+                v.child(
+                    div()
+                        .p_4()
+                        .flex_shrink_0()
+                        .debug_selector(|| "translation-options-panel".into())
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(text("translation_options"))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(language_select("translation-from", &self.from))
+                                .child(
+                                    crate::shell::icon_pill(
+                                        "swap-languages",
+                                        gpui_kit::assets::IconName::ArrowLeftRight,
+                                        text("swap_languages"),
+                                        p,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |v, _, w, cx| {
+                                            let source = v
+                                                .from
+                                                .read(cx)
+                                                .selected_value()
+                                                .copied()
+                                                .unwrap_or("auto");
+                                            let target =
+                                                v.to.read(cx)
+                                                    .selected_value()
+                                                    .copied()
+                                                    .unwrap_or("zh-CN");
+                                            let source = if source == "auto" {
+                                                v.actual_languages
+                                                    .as_ref()
+                                                    .map(|(s, _)| s.as_str())
+                                                    .unwrap_or("en")
+                                            } else {
+                                                source
+                                            };
+                                            let mut source = normalize_detected_language(source);
+                                            if source == target {
+                                                source =
+                                                    if target == "en" { "zh-CN" } else { "en" };
+                                            }
+                                            v.from.update(cx, |s, cx| {
+                                                s.set_selected_value(&target, w, cx)
+                                            });
+                                            v.to.update(cx, |s, cx| {
+                                                s.set_selected_value(&source, w, cx)
+                                            });
+                                            v.persist_language_selection(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(language_select("translation-to", &self.to)),
+                        )
+                        .child(
+                            div()
+                                .w(px(240.))
+                                .h(px(32.))
+                                .flex_shrink_0()
+                                .child(Select::new(&self.provider).menu_width(px(240.))),
+                        ),
+                )
+            })
             .when_some(self.status.clone(), |d, status| {
                 d.child(
                     div()
@@ -1032,6 +1091,11 @@ pub(crate) fn open_input(
     let pending = gpui_kit::open_window(
         gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            window_min_size: Some(gpui::size(px(720.), px(480.))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Vane-Snip".into()),
+                ..Default::default()
+            }),
             ..Default::default()
         },
         cx,
@@ -1545,3 +1609,19 @@ mod tests {
 #[cfg(test)]
 #[path = "translation_review_tests.rs"]
 mod review_tests;
+
+fn language_select(id: &'static str, state: &Entity<SelectState<Choices>>) -> impl IntoElement {
+    let element = div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .w(px(224.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .child(Select::new(state).menu_width(px(256.)));
+    #[cfg(test)]
+    let element = {
+        use gpui_kit::test::TestSupportExt;
+        element.test_support()
+    };
+    element
+}

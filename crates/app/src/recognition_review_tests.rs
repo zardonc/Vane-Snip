@@ -150,3 +150,107 @@ fn qr_model_menu_bypasses_real_decoder_and_question_reaches_provider(
             .contains("Explain the chart's trend")
     );
 }
+#[test]
+fn round8_code_stage_inline_code_and_links_have_aa_contrast() {
+    use vane_core::theme::ColorContrast;
+    let style = code_stage_style();
+    let color = |c: gpui::Hsla| u32::from(gpui::Rgba::from(c)) >> 8;
+    let inline = style.inline_code();
+    let inline_bg = color(inline.background_color.unwrap_or(style.code_background()));
+    let inline_ink = color(inline.color.unwrap_or(style.foreground()));
+    assert!(
+        inline_ink.contrast(inline_bg) >= 4.5,
+        "inline code contrast"
+    );
+    assert!(
+        color(style.link()).contrast(vane_core::theme::CODE_STAGE_BG) >= 4.5,
+        "link contrast"
+    );
+}
+
+#[gpui::test]
+fn round8_code_stage_does_not_open_untrusted_links(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let background = Rc::new(Background::new().unwrap());
+    let (view, visual) = cx.add_window_view(move |window, cx| {
+        ResultWindow::new(
+            0,
+            (
+                Raster {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![255; 16],
+                },
+                RecognitionMode::Qr,
+                background,
+                Locale::English,
+            ),
+            window,
+            cx,
+        )
+    });
+    visual.run_until_parked();
+    for (preference, url) in [
+        (
+            vane_core::theme::ThemePreference::Light,
+            "file:///C:/untrusted.txt",
+        ),
+        (
+            vane_core::theme::ThemePreference::Dark,
+            "file:///C:/untrusted.txt",
+        ),
+        (
+            vane_core::theme::ThemePreference::Light,
+            "vane-untrusted:payload",
+        ),
+        (
+            vane_core::theme::ThemePreference::Dark,
+            "vane-untrusted:payload",
+        ),
+        (
+            vane_core::theme::ThemePreference::Light,
+            "https://example.com/",
+        ),
+        (
+            vane_core::theme::ThemePreference::Dark,
+            "https://example.com/",
+        ),
+    ] {
+        visual.update(|window, cx| {
+            cx.set_global(crate::appearance::LiveTheme(preference));
+            view.update(cx, |v, cx| {
+                v.output = Some(RecognitionOutput {
+                    text: format!("[UNTRUSTED LINK]({url})"),
+                    qr: vec![],
+                    engine: "fixture".into(),
+                    mode: RecognitionMode::Auto,
+                    produced_by_model: true,
+                    elapsed: std::time::Duration::ZERO,
+                });
+                v.detected_type = Some(vane_core::recognition::RecognizedType::Code);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        let position = visual.update(|window, _| {
+            window.find("code-stage-markdown").bounds().origin + gpui::point(px(12.), px(12.))
+        });
+        visual.simulate_click(position, gpui::Modifiers::default());
+        assert!(
+            visual.opened_url().is_none(),
+            "untrusted link opened: {url}"
+        );
+    }
+}
+
+#[test]
+fn round8_dark_highlighter_keeps_cache_identity() {
+    let first = dark_code_highlighter();
+    let second = dark_code_highlighter();
+    assert!(Arc::ptr_eq(&first, &second));
+    let block =
+        gpui_kit::base::text::CodeBlock::from_code("fn main() { let value = 42; }", Some("rust"));
+    assert_eq!(first(&block), second(&block));
+    assert!(!first(&block).is_empty());
+}

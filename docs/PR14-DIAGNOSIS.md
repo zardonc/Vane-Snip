@@ -79,3 +79,54 @@ No live paid provider, language-pack removal or manual pixel comparison was
 used. Native GPUI and loopback tests verify application behavior, not remote
 availability or OS/third-party memory zeroization. See
 docs/model-credential-limitations.md for those boundaries.
+
+## Round 7 follow-up (baseline `6f8d143`)
+
+The failures came from separate UI and execution channel policies, inherited
+light rich-text colors on a dark stage, an omitted untrusted-link callback,
+and Select wrappers requesting the entire parent size. The repair keeps policy
+in core transactions and makes the code-stage presentation explicit.
+
+| Finding | Repair and regression coverage |
+| --- | --- |
+| Legacy Model without Slot 1 | Core reconciles the stored channel to Google in the same Immediate transaction used by `run()`. Opening/reloading reconciles too. Explicit Model selection without a binding returns typed `LlmError::Unconfigured`; valid channels and inactive bindings are preserved. Core transaction and actual native `run()`/Retranslate regressions cover external legacy writes. |
+| NEW-R7-1 / code contrast | Explicit link/hover, inline code foreground/background, selection, muted text and borders use semantic code-stage colors. The actual style function has AA contrast assertions; code remains on the dark stage in both application appearances. |
+| NEW-R7-2 / untrusted links | The code TextView restores its no-op link-click callback. Native tests click file, arbitrary scheme and HTTPS links in both Light and Dark and require that the test platform opens no URL. The original file-link click was observed opening a URL before the repair. |
+| NEW-R7-3 / top bar | Four icon actions: Back/Pin, language options, Retranslate/Cancel, Copy. A language summary fills the remaining space; language/channel controls expand below. Selects have fixed outer width/height; language triggers are 224px and popups 256px. Native 720px embedded/standalone tests assert action boundaries and equal control centers. The independent window has a 720x480 minimum and an explicit titlebar. |
+| NEW-R7-4 / error coupling | Core returns `LlmError::Unconfigured`; presentation downcasts the error. The local marker, substring matching and unreachable Finished revert branch are removed. Provider selection reverts from current settings on persistence failure. |
+| NEW-R7-5 / syntax ownership and repaint cache | `text_highlighting` owns one lazily initialized SyntaxSet for the code stage, themed Markdown and the source Editor. The component syntect backend is disabled. The code highlighter uses one stable shared Arc; interned Scope prefix comparisons replace per-token string construction. Regressions cover one initialization across adapters, Arc identity, theme resets, unchanged repaint caching and source range/fold coverage. |
+| NEW-R7-6 / language validation | Core validates source/target before writing. Invalid-language regressions assert no stored changes. |
+| NEW-R7-7 / SQLite duplication | Application settings JSON reads and writes share helpers across loading, section updates, profile deletion and translation transactions. |
+| NEW-R7-8 / constants and dependencies | Code-stage/syntax colors live in `vane_core::theme`; exact syntect/two-face versions live in workspace dependencies. The lockfile adds no packages. |
+| NEW-R7-9 / stale language overwrite | Channel-only persistence preserves Settings languages and alternate target. The core regression verifies languages survive a channel change and rejected Model selection leaves the saved state unchanged. |
+
+The syntax duplication is now resolved without changing dependency internals:
+gpui-component's syntect feature is disabled, and its public TextViewDefaults
+and Editor highlighter interfaces use the application's shared parser. Kit's
+themed rich-text styles remain installed. When Theme::sync_base replaces those
+defaults, the application reinstalls only its parser callback. Source Editor
+highlighting, contiguous style coverage, string/comment context and brace folds
+use that same syntax collection. Direct ropey access uses the exact version
+already present in the lockfile; no new lockfile packages are added.
+
+The dependency-feature check first failed with both application and component
+syntax backends enabled, and now passes with the component backend disabled.
+Native regressions exercise all three consumers and assert one initialization;
+normal Markdown retains its highlighter after Light/Dark theme changes and a
+direct Theme::sync_base call, and an unchanged repaint adds no parser calls.
+
+Round-specific commands and red/green evidence are stored under ignored
+`target/implementation-evidence/round8-*`. Cached artifacts initially mixed
+Rust compiler versions; this round uses an independent build directory under
+the workstation's public Cargo cache without deleting the existing cache.
+Tooling checks are recorded as verification evidence, outside Standards.
+No manual OS window/popup pixel comparison or live paid-provider test is claimed.
+
+Final follow-up verification: `scripts/verify.ps1` passed formatting, workspace
+all-target compilation, Clippy with warnings denied, and license checks. All 23
+test executables passed, totaling 247 tests; the application passed all 117 tests
+in 56.67s under the unchanged 60-second process deadline. Workspace doctests
+also passed. Dependency-feature ownership and diff whitespace checks passed.
+These tool results are verification evidence outside the Standards findings.
+The final complete run supersedes the preliminary application run's wrapper
+exit-boundary race. No Round-7 finding remains open in the supplied scope.

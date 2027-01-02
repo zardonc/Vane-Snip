@@ -218,18 +218,7 @@ impl SettingsDatabase {
         {
             return Ok(settings.clone());
         }
-        let json: Option<String> = state
-            .connection
-            .query_row(
-                "SELECT value FROM application_settings WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let settings = json
-            .map(|json| serde_json::from_str(&json).context("capture settings are damaged"))
-            .transpose()?
-            .unwrap_or_default();
+        let settings = read_application(&state.connection)?;
         state.application = Some((version, settings));
         Ok(state.application.as_ref().unwrap().1.clone())
     }
@@ -242,19 +231,9 @@ impl SettingsDatabase {
         let transaction = state
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let json: Option<String> = transaction
-            .query_row(
-                "SELECT value FROM application_settings WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut settings = json
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?
-            .unwrap_or_default();
+        let mut settings = read_application(&transaction)?;
         change(&mut settings)?;
-        transaction.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&settings)?])?;
+        write_application(&transaction, &settings)?;
         transaction.commit()?;
         let version = state
             .connection
@@ -341,18 +320,7 @@ impl SettingsDatabase {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let mut routes = read_model_routes(&transaction)?;
-        let settings_json: Option<String> = transaction
-            .query_row(
-                "SELECT value FROM application_settings WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let translation_channel = settings_json
-            .map(|value| serde_json::from_str::<crate::settings::ApplicationSettings>(&value))
-            .transpose()?
-            .map(|settings| settings.translation.channel)
-            .unwrap_or_default();
+        let translation_channel = read_application(&transaction)?.translation.channel;
         let translation_active = translation_channel == crate::settings::TranslationChannel::Model;
         let used = [&routes.recognition, &routes.question]
             .into_iter()
@@ -457,19 +425,9 @@ impl SettingsDatabase {
             "INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
             [serde_json::to_string(&routes)?],
         )?;
-        let json: Option<String> = transaction
-            .query_row(
-                "SELECT value FROM application_settings WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut settings: crate::settings::ApplicationSettings = json
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?
-            .unwrap_or_default();
+        let mut settings = read_application(&transaction)?;
         settings.translation.channel = channel;
-        transaction.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&settings)?])?;
+        write_application(&transaction, &settings)?;
         transaction.commit()?;
         state.application = None;
         Ok(())
@@ -484,43 +442,60 @@ impl SettingsDatabase {
         from: &str,
         to: &str,
     ) -> anyhow::Result<crate::settings::ApplicationSettings> {
-        use crate::settings::{ApplicationSettings, TranslationChannel};
+        self.update_translation_preferences(channel, Some((from, to)))
+    }
+
+    /// Change only the channel, preserving languages saved by another window.
+    /// `None` reconciles a legacy unconfigured Model channel without changing
+    /// any valid channel or inactive model binding.
+    pub fn save_translation_channel(
+        &self,
+        channel: Option<crate::settings::TranslationChannel>,
+    ) -> anyhow::Result<crate::settings::ApplicationSettings> {
+        self.update_translation_preferences(channel, None)
+    }
+
+    fn update_translation_preferences(
+        &self,
+        channel: Option<crate::settings::TranslationChannel>,
+        languages: Option<(&str, &str)>,
+    ) -> anyhow::Result<crate::settings::ApplicationSettings> {
+        use crate::settings::TranslationChannel;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let transaction = state
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if channel == Some(TranslationChannel::Model) {
-            let routes = read_model_routes(&transaction)?;
+        if let Some((from, to)) = languages {
             anyhow::ensure!(
-                routes.translation.is_some(),
-                "translation_model_unconfigured"
+                crate::translation::valid_language(from, true)
+                    && crate::translation::valid_language(to, false),
+                "Invalid translation language"
             );
         }
-        let json: Option<String> = transaction
-            .query_row(
-                "SELECT value FROM application_settings WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut settings: ApplicationSettings = json
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?
-            .unwrap_or_default();
-        settings.translation.alternate_target = crate::translation::resolve_alternate_target(
-            to,
-            &settings.translation.target,
-            &settings.translation.alternate_target,
-        );
-        settings.translation.source = from.into();
-        settings.translation.target = to.into();
+        let routes = read_model_routes(&transaction)?;
+        if channel == Some(TranslationChannel::Model) && routes.translation.is_none() {
+            return Err(crate::llm::LlmError::Unconfigured.into());
+        }
+        let mut settings = read_application(&transaction)?;
+        if let Some((from, to)) = languages {
+            settings.translation.alternate_target = crate::translation::resolve_alternate_target(
+                to,
+                &settings.translation.target,
+                &settings.translation.alternate_target,
+            );
+            settings.translation.source = from.into();
+            settings.translation.target = to.into();
+        }
         if let Some(channel) = channel {
             settings.translation.channel = channel;
         }
-        transaction.execute(
-            "INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(&settings)?],
-        )?;
+        // Repair legacy Model-without-Slot-1 settings in the execution transaction.
+        // Explicit Model selection above still rejects the missing binding.
+        if settings.translation.channel == TranslationChannel::Model && routes.translation.is_none()
+        {
+            settings.translation.channel = TranslationChannel::Google;
+        }
+        write_application(&transaction, &settings)?;
         transaction.commit()?;
         state.application = None;
         Ok(settings)
@@ -537,4 +512,31 @@ fn read_model_routes(connection: &Connection) -> anyhow::Result<ModelRoutes> {
         Some(json) => Ok(serde_json::from_str(&json).context("model routes are damaged")?),
         None => Ok(ModelRoutes::default()),
     }
+}
+
+fn read_application(
+    connection: &Connection,
+) -> anyhow::Result<crate::settings::ApplicationSettings> {
+    let json: Option<String> = connection
+        .query_row(
+            "SELECT value FROM application_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(json
+        .map(|value| serde_json::from_str(&value).context("application settings are damaged"))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn write_application(
+    connection: &Connection,
+    settings: &crate::settings::ApplicationSettings,
+) -> anyhow::Result<()> {
+    connection.execute(
+        "INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+        [serde_json::to_string(settings)?],
+    )?;
+    Ok(())
 }

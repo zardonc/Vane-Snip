@@ -215,7 +215,9 @@ impl Shell {
                 model_key_input,
                 deepl_key_input,
                 model_notice: None,
+                model_notice_is_error: false,
                 model_probe_notice: None,
+                model_probe_failed: false,
                 model_probe_generation: 0,
                 model_probe_cancel: None,
             },
@@ -561,6 +563,30 @@ pub(crate) fn icon_pill(
         palette,
         cx,
     )
+}
+
+pub(crate) fn active_icon_pill(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<gpui::SharedString>,
+    palette: Palette,
+    cx: &gpui::App,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .rounded_full()
+        .icon(icon)
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .bg(rgb(palette.active_tab))
+        .custom(
+            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                .color(rgb(palette.active_tab).into())
+                .foreground(rgb(palette.active_ink).into())
+                .hover(rgb(0x202020).into())
+                .active(rgb(0x202020).into())
+                .shadow(false),
+        )
 }
 
 pub(crate) fn style_pill(

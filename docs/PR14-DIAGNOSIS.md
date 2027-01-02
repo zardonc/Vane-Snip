@@ -9,10 +9,10 @@ observations. The pre-existing model-settings test-selector refactor is retained
 | ID | Treatment and evidence |
 | --- | --- |
 | 1 | Translation observes LiveTheme and system appearance; panes/status use Palette. Native tests inspect painted colors in Light, Dark and System. |
-| 2 | One four-control translation header; options expand below. Embedded Back replaces Pin. Editor annotation inclusion stays in the menu, removing its redundant header control. |
+| 2 | One four-control translation header; options expand below. Embedded Back replaces Pin. Editor keeps a single visible annotation-ignore toggle beneath the floating dock (removed duplicate menu entry). |
 | 3 | Model edit/delete, key save, pin, cancel, swap and translation controls use bundled icons (including `Pencil`, `Pin`, `X`, `ArrowLeftRight` in `ExtraIcons`), tooltips and accessible labels where clear. Pin reflects active state. |
 | 4 | Sage/ice/charcoal result stages, themed inner cards and code font; peach/sage provenance badges; primary copy split capsule; ice feedback with information marker. |
-| 5 | Model UI, diagnostics, language names and translation actions use core en/zh catalogs. Catalog::global shares ownership. Picker values are independent of translated labels. |
+| 5 | Model UI, diagnostics, language names and translation actions use core en/zh catalogs (`Catalog::global` shared in recognition, recognition settings, models, and translation). Picker values are independent of translated labels. |
 | 6 | Screenshot OCR errors remain typed through execution and presentation. Regressions cover context-wrapped missing-language errors and localized help. |
 | 7 | DeepL uses SecretInput, clearing on page exit/hide/close. Decrypted provider buffers use Zeroizing. Native lifecycle/credential tests cover owned buffers. External limits are documented. |
 | 8 | DPAPI/filesystem implementation moved to app; core exposes SecretStore. App composes configured translation. SettingsService exposes profile/routes operations; canonical database handles share connection/cache with external-write invalidation. |
@@ -68,13 +68,12 @@ without extending their deadlines.
 
 Run scripts/verify.ps1: format, all-target checks, Clippy with warnings denied,
 licenses, test compilation, executables with a 60-second deadline each, doctests.
-Logs stay in ignored target/implementation-evidence. The complete script passed:
-232 tests across 23 executables, including 108 native application tests in
-52.63 seconds, plus doctests. Format, all-target checks, Clippy, licenses and
-CRLF-aware diff checks passed. An earlier full application run hit the existing
-60-second limit; the stopped editor case passed independently in 1.24 seconds,
-and the subsequent complete run passed under the unchanged limit. No specific
-runtime defect was established for that earlier execution overrun.
+Logs stay in ignored target/implementation-evidence. The complete script passed (see current CI/local `scripts/verify.ps1` run for exact
+executable counts). Format, all-target checks, Clippy, licenses and CRLF-aware
+diff checks passed. An earlier full application run hit the existing 60-second
+limit; the stopped editor case passed independently in 1.24 seconds, and the
+subsequent complete run passed under the unchanged limit. No specific runtime
+defect was established for that earlier execution overrun.
 
 No live paid provider, language-pack removal or manual pixel comparison was
 used. Native GPUI and loopback tests verify application behavior, not remote

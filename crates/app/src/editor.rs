@@ -1231,13 +1231,11 @@ impl Editor {
     fn recognition_menu(&self, palette: Palette, cx: &Context<Self>) -> DropdownButton {
         use gpui_kit::component::menu::PopupMenuItem;
         let menu_weak = cx.weak_entity();
-        let ignore = self.ignore_annotations;
         let recognize_text = self.text("editor_recognize_text");
         let recognize_qr = self.text("editor_recognize_qr");
         let recognize_auto = self.text("recognition_auto");
         let choices = self.preset_choices.clone();
         let translate = self.text("key_translate");
-        let ignore_label = self.text("editor_ignore_annotations");
         DropdownButton::new("editor-recognition-dropdown")
             .button(
                 pill(
@@ -1257,7 +1255,6 @@ impl Editor {
                 let text = menu_weak.clone();
                 let auto = menu_weak.clone();
                 let qr = menu_weak.clone();
-                let toggle = menu_weak.clone();
                 let translation = menu_weak.clone();
                 let mut menu = menu
                     .item(
@@ -1295,17 +1292,6 @@ impl Editor {
                         let _ = translation
                             .update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
                     }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(ignore_label.clone())
-                        .checked(ignore)
-                        .on_click(move |_, _, cx| {
-                            let _ = toggle.update(cx, |v, cx| {
-                                v.ignore_annotations = !v.ignore_annotations;
-                                cx.notify();
-                            });
-                        }),
                 )
             })
     }
@@ -1737,7 +1723,7 @@ impl Render for Editor {
         let mut bench = div()
             .flex_1()
             .pt(px(16.))
-            .pb(px(80.))
+            .pb(px(120.))
             .min_h_0()
             .relative()
             .overflow_hidden()

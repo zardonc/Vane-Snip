@@ -23,7 +23,9 @@ pub(crate) struct ModelSettingsState {
     pub(crate) model_key_input: gpui::Entity<crate::secret_input::SecretInput>,
     pub(crate) deepl_key_input: gpui::Entity<crate::secret_input::SecretInput>,
     pub(crate) model_notice: Option<String>,
+    pub(crate) model_notice_is_error: bool,
     pub(crate) model_probe_notice: Option<String>,
+    pub(crate) model_probe_failed: bool,
     pub(crate) model_probe_generation: u64,
     pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
 }
@@ -72,6 +74,7 @@ fn cancel_probe(view: &mut Shell) {
     }
     view.models.model_probe_generation = view.models.model_probe_generation.wrapping_add(1);
     view.models.model_probe_notice = None;
+    view.models.model_probe_failed = false;
 }
 
 fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
@@ -118,26 +121,38 @@ fn spawn_probe_completion(
     cx: &mut Context<Shell>,
 ) {
     view.models.model_probe_notice = Some(label(locale, "models_testing"));
+    view.models.model_probe_failed = false;
     cx.spawn(async move |this, cx| {
         if let Ok(result) = rx.recv().await {
             let _ = this.update(cx, |view, cx| {
                 if view.models.model_probe_generation == generation {
                     view.models.model_probe_cancel = None;
-                    view.models.model_probe_notice = Some(match result {
-                        Ok(result) => format!(
-                            "{} · {} ms · {}",
-                            if result.passed && vision {
-                                label(locale, "models_vision_check_passed_not_proof_of_capability")
-                            } else if result.passed {
-                                "OK".into()
-                            } else {
-                                label(locale, "models_failed")
-                            },
-                            result.elapsed.as_millis(),
-                            result.response
+                    let (text, failed) = match result {
+                        Ok(result) => (
+                            format!(
+                                "{} · {} ms · {}",
+                                if result.passed && vision {
+                                    label(
+                                        locale,
+                                        "models_vision_check_passed_not_proof_of_capability",
+                                    )
+                                } else if result.passed {
+                                    "OK".into()
+                                } else {
+                                    label(locale, "models_failed")
+                                },
+                                result.elapsed.as_millis(),
+                                result.response
+                            ),
+                            !result.passed,
                         ),
-                        Err(error) => crate::recognition::model_error_message(error.code(), locale),
-                    });
+                        Err(error) => (
+                            crate::recognition::model_error_message(&error, locale),
+                            true,
+                        ),
+                    };
+                    view.models.model_probe_notice = Some(text);
+                    view.models.model_probe_failed = failed;
                     cx.notify();
                 }
             });
@@ -243,6 +258,7 @@ fn profile_entries(
                         )
                         .child(
                             Button::new(("model-edit", index))
+                                .rounded_full()
                                 .icon(gpui_kit::assets::IconName::Pencil)
                                 .accessibility_label(label(locale, "models_edit"))
                                 .tooltip(label(locale, "models_edit"))
@@ -258,6 +274,7 @@ fn profile_entries(
                                             .unwrap_or_default();
                                         view.models.model_draft = Some(profile);
                                         view.models.model_notice = None;
+                                        view.models.model_notice_is_error = false;
                                         reset_key_input(view, window, cx);
                                         cx.notify();
                                     });
@@ -265,6 +282,7 @@ fn profile_entries(
                         )
                         .child(
                             Button::new(("model-delete", index))
+                                .rounded_full()
                                 .icon(gpui_kit::assets::IconName::Trash)
                                 .accessibility_label(label(locale, "editor_delete"))
                                 .tooltip(label(locale, "editor_delete"))
@@ -285,6 +303,7 @@ fn profile_entries(
                                             .map_err(|e| e.to_string())
                                             .and_then(|_| credentials(view)?.clear(&id));
                                         let ok = result.is_ok();
+                                        view.models.model_notice_is_error = !ok;
                                         view.models.model_notice = Some(match result {
                                             Ok(()) => label(locale, "models_deleted"),
                                             Err(error) => vane_core::i18n::Catalog::global()
@@ -338,6 +357,7 @@ fn profile_entries(
                 view.models.model_temperature_text.clear();
                 reset_key_input(view, window, cx);
                 view.models.model_notice = None;
+                view.models.model_notice_is_error = false;
                 cx.notify();
             });
         })
@@ -390,11 +410,12 @@ fn translation_groups(
                         let _ = set_alternate.update(cx, |view, cx| {
                             let mut settings = view.settings.current().translation.clone();
                             settings.alternate_target = value.to_string();
-                            view.models.model_notice =
-                                view.settings.save_translation(settings).err().map(|e| {
-                                    vane_core::i18n::Catalog::global()
-                                        .configuration_error(locale, &e.to_string())
-                                });
+                            let err = view.settings.save_translation(settings).err().map(|e| {
+                                vane_core::i18n::Catalog::global()
+                                    .configuration_error(locale, &e.to_string())
+                            });
+                            view.models.model_notice_is_error = err.is_some();
+                            view.models.model_notice = err;
                             cx.notify();
                         });
                     },
@@ -433,11 +454,12 @@ fn translation_groups(
                     } else {
                         vane_core::settings::ScreenshotTranslationMode::Ocr
                     };
-                    view.models.model_notice =
-                        view.settings.save_translation(settings).err().map(|e| {
-                            vane_core::i18n::Catalog::global()
-                                .configuration_error(locale, &e.to_string())
-                        });
+                    let err = view.settings.save_translation(settings).err().map(|e| {
+                        vane_core::i18n::Catalog::global()
+                            .configuration_error(locale, &e.to_string())
+                    });
+                    view.models.model_notice_is_error = err.is_some();
+                    view.models.model_notice = err;
                     cx.notify();
                 });
             },
@@ -485,6 +507,7 @@ fn translation_groups(
                                     view.settings.database().directory(),
                                 )
                                 .and_then(|store| store.write("deepl", secret.as_bytes()));
+                                view.models.model_notice_is_error = result.is_err();
                                 view.models.model_notice = Some(match result {
                                     Ok(()) => label(locale, "models_key_saved"),
                                     Err(error) => vane_core::i18n::Catalog::global()
@@ -508,6 +531,7 @@ fn translation_groups(
                                         view.settings.database().directory(),
                                     )
                                     .and_then(|store| store.clear("deepl"));
+                                    view.models.model_notice_is_error = result.is_err();
                                     view.models.model_notice = Some(match result {
                                         Ok(()) => label(locale, "models_key_cleared"),
                                         Err(error) => vane_core::i18n::Catalog::global()
@@ -629,10 +653,12 @@ fn routing_group(
                                 };
                                 view.settings.save_model_routes(&routes)
                             });
-                            view.models.model_notice = result.err().map(|e| {
+                            let err = result.err().map(|e| {
                                 vane_core::i18n::Catalog::global()
                                     .configuration_error(locale, &e.to_string())
                             });
+                            view.models.model_notice_is_error = err.is_some();
+                            view.models.model_notice = err;
                             cx.notify();
                         });
                     },
@@ -640,6 +666,12 @@ fn routing_group(
             )
             .id(format!("model-route-{index}")),
         );
+        if slot == TaskSlot::Translation
+            && view.settings.current().translation.channel
+                != vane_core::settings::TranslationChannel::Model
+        {
+            continue;
+        }
         let get = cx.weak_entity();
         let set = cx.weak_entity();
         routes.push(
@@ -670,10 +702,12 @@ fn routing_group(
                                 }
                                 view.settings.save_model_routes(&routes)
                             });
-                            view.models.model_notice = result.err().map(|e| {
+                            let err = result.err().map(|e| {
                                 vane_core::i18n::Catalog::global()
                                     .configuration_error(locale, &e.to_string())
                             });
+                            view.models.model_notice_is_error = err.is_some();
+                            view.models.model_notice = err;
                             cx.notify();
                         });
                     },
@@ -699,40 +733,41 @@ fn draft_groups(
     let mut groups = Vec::new();
     if view.models.model_draft.is_some() {
         let mut fields = Vec::new();
-        let (is_local, is_keyless) = view
-            .models
-            .model_draft
-            .as_ref()
-            .map_or((false, false), |p| {
-                let local = p.protocol == vane_core::config::ModelProtocol::OpenAiCompatible
-                    && vane_core::llm::openai_compatible::is_loopback_base_url(&p.base_url);
-                let keyless = local
-                    && credentials(view)
-                        .and_then(|s| s.read(&p.id))
-                        .ok()
-                        .flatten()
-                        .is_none();
-                (local, keyless)
-            });
+        let (is_local, status) =
+            view.models
+                .model_draft
+                .as_ref()
+                .map_or((false, CredentialStatus::Missing), |p| {
+                    let local = p.protocol == vane_core::config::ModelProtocol::OpenAiCompatible
+                        && vane_core::llm::openai_compatible::is_loopback_base_url(&p.base_url);
+                    let status = credentials(view)
+                        .map(|s| s.status(&p.id))
+                        .unwrap_or(CredentialStatus::Unreadable);
+                    (local, status)
+                });
         fields.push(SettingItem::render(move |_, _, _| {
+            let unreadable = status == CredentialStatus::Unreadable;
+            let use_sage = is_local && !unreadable;
             div().child(
                 div()
-                    .bg(rgb(if is_local {
+                    .bg(rgb(if use_sage {
                         palette.sage
                     } else {
                         palette.peach
                     }))
-                    .text_color(rgb(if is_local {
+                    .text_color(rgb(if use_sage {
                         palette.sage_ink
                     } else {
                         palette.peach_ink
                     }))
                     .rounded_full()
                     .px_2()
-                    .child(if is_local {
+                    .child(if unreadable {
+                        label(locale, "models_key_unreadable")
+                    } else if is_local {
                         label(
                             locale,
-                            if is_keyless {
+                            if status == CredentialStatus::Missing {
                                 "local_keyless"
                             } else {
                                 "models_dpapi_encrypted_local"
@@ -781,6 +816,7 @@ fn draft_groups(
                             let _ = set.update(cx, |view, cx| {
                                 cancel_probe(view);
                                 view.models.model_notice = None;
+                                view.models.model_notice_is_error = false;
                                 if let Some(p) = &mut view.models.model_draft {
                                     match field {
                                         ProfileField::Name => p.name = value.to_string(),
@@ -890,6 +926,7 @@ fn draft_groups(
                                     )
                                 });
                             reset_key_input(view, window, cx);
+                            view.models.model_notice_is_error = result.is_err();
                             view.models.model_notice = Some(result.err().map(|e| vane_core::i18n::Catalog::global().configuration_error(locale, &e)).unwrap_or_else(|| {
                                 label(locale, "models_key_updated")
                             }));
@@ -958,6 +995,7 @@ fn draft_groups(
                                 Ok::<(), String>(())
                             })();
                             let ok = result.is_ok();
+                            view.models.model_notice_is_error = !ok;
                             view.models.model_notice = Some(
                                 result
                                     .err()
@@ -996,6 +1034,7 @@ fn draft_groups(
                                         .and_then(|s| s.clear(&p.id))
                                         .map_err(|_| label(locale, "models_clear_key_failed"))
                                 });
+                            view.models.model_notice_is_error = result.is_err();
                             view.models.model_notice = Some(
                                 result
                                     .err()
@@ -1020,6 +1059,7 @@ fn draft_groups(
                             let _ = weak.update(cx, |view, cx| {
                                 cancel_probe(view);
                                 view.models.model_notice = None;
+                                view.models.model_notice_is_error = false;
                                 let generation = view.models.model_probe_generation;
                                 let resolved = (|| -> anyhow::Result<_> {
                                     let draft = view.models.model_draft.as_ref().ok_or(vane_core::llm::LlmError::Unconfigured)?;
@@ -1057,12 +1097,21 @@ fn draft_groups(
                                             cx,
                                         );
                                     }
-                                    Err(error) => view.models.model_notice = Some(if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
-                                        crate::recognition::model_error_message(error.code(), locale)
-                                    } else {
-                                        vane_core::i18n::Catalog::global()
-                                            .configuration_error(locale, &error.to_string())
-                                    }),
+                                    Err(error) => {
+                                        view.models.model_notice_is_error = true;
+                                        view.models.model_notice = Some(
+                                            if let Some(error) =
+                                                error.downcast_ref::<vane_core::llm::LlmError>()
+                                            {
+                                                crate::recognition::model_error_message(
+                                                    error, locale,
+                                                )
+                                            } else {
+                                                vane_core::i18n::Catalog::global()
+                                                    .configuration_error(locale, &error.to_string())
+                                            },
+                                        );
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -1078,19 +1127,11 @@ fn draft_groups(
                 .items(fields),
         );
     }
-    let is_success = view.models.model_notice.as_deref().is_some_and(|n| {
-        [
-            "models_deleted",
-            "models_key_saved",
-            "models_key_cleared",
-            "models_key_updated",
-            "models_profile_saved",
-        ]
-        .iter()
-        .any(|key| n == label(locale, key))
-            || n == "Profile saved"
-    });
-    let is_error = view.models.model_notice.is_some() && !is_success;
+    let is_error = if view.models.model_notice.is_some() {
+        view.models.model_notice_is_error
+    } else {
+        view.models.model_probe_failed
+    };
     if let Some(notice) = view
         .models
         .model_notice

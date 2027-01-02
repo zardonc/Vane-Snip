@@ -103,6 +103,8 @@ pub const TITLE_FONTS: &[&str] = &[
 ];
 pub const BODY_FONTS: &[&str] = &["DM Sans", "Noto Sans SC", "Segoe UI", "Microsoft YaHei"];
 pub const MONO_FONTS: &[&str] = &["JetBrains Mono", "Cascadia Mono", "Consolas"];
+pub const CODE_STAGE_BG: u32 = 0x141619;
+pub const CODE_STAGE_INK: u32 = 0xf5f3f1;
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
 pub const MAX_TOP_BAR_ACTIONS: usize = 4;
 

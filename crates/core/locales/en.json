@@ -284,5 +284,7 @@
   "models_error_service_unavailable": "The model service is temporarily unavailable. Retry later or switch profiles.",
   "models_error_invalid_response": "The model returned an invalid or empty response. Retry or switch models.",
   "models_error_invalid_request": "The model rejected the request (check model name, Base URL, or vision support).",
-  "models_error_unknown": "Model request failed. Check your profile settings and retry."
+  "models_error_unknown": "Model request failed. Check your profile settings and retry.",
+  "models_key_unreadable": "Key unreadable",
+  "translation_model_unconfigured": "Configure a model profile for translation in Settings before selecting Model."
 }

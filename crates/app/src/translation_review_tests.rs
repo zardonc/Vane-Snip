@@ -35,8 +35,39 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
             }
         });
     }
+    // Selecting Model without a bound Slot 1 profile is rejected instead of
+    // persisting a dangling channel = Model / routes.translation = None state.
     visual.update(|window, cx| {
         view.update(cx, |v, cx| {
+            v.provider.update(cx, |state, cx| {
+                state.set_selected_value(&"Model", window, cx);
+                cx.emit(SelectEvent::<Choices>::Confirm(Some("Model")));
+            });
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        db.load_application().unwrap().translation.channel,
+        TranslationChannel::Google
+    );
+    visual.update(|_, cx| assert!(view.read(cx).status.is_some()));
+
+    // Once a model profile is bound to Slot 1, Model selection persists across reopening.
+    db.save_model_profile(&vane_core::config::ModelProfile {
+        id: "local".into(),
+        name: "Local".into(),
+        protocol: vane_core::config::ModelProtocol::OpenAiCompatible,
+        base_url: "http://127.0.0.1:11434/v1".into(),
+        default_model: "model".into(),
+        timeout_seconds: 30,
+        temperature: None,
+    })
+    .unwrap();
+    db.select_translation_route(TranslationChannel::Model, Some("local"))
+        .unwrap();
+    visual.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.status = None;
             v.provider.update(cx, |state, cx| {
                 state.set_selected_value(&"Model", window, cx);
                 cx.emit(SelectEvent::<Choices>::Confirm(Some("Model")));

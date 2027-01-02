@@ -73,8 +73,8 @@ with that original request and mode. Register the callback once
 after `gpui_kit::init`. The editor worker owns the callback's global type.
 
 The integrated Shell calls issue #3's
-`settings_center::render_with_actions(view, window, cx, actions)` with Open/Paste
-action elements. The Settings center appends its pin action within the shared
+`settings_center::render_with_actions(view, window, cx, actions)` with the
+`open-translation` and Open/Paste action elements. The Settings center appends its pin action within the shared
 four-action header limit and retains its capture capsule and settings pages.
 `ShellServices.settings: SettingsService` owns the settings database; the region
 `request_capture` entry point and all fullscreen/window/tray events are retained.

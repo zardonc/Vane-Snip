@@ -20,6 +20,7 @@ fn qr_model_menu_bypasses_real_decoder_and_question_reaches_provider(
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                 .unwrap();

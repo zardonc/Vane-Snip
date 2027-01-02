@@ -109,3 +109,23 @@ fn modifier_only_keys_and_relative_save_folder_have_bilingual_feedback() {
     );
     assert_eq!(settings.current().save_directory, None);
 }
+
+#[test]
+fn language_name_matches_deepl_and_microsoft_codes_case_insensitively() {
+    let catalog = Catalog::global();
+    assert_eq!(catalog.language_name(Locale::English, "EN"), "English");
+    assert_eq!(
+        catalog.language_name(Locale::English, "ZH"),
+        "Simplified Chinese"
+    );
+    assert_eq!(
+        catalog.language_name(Locale::Chinese, "zh-Hans"),
+        "简体中文"
+    );
+    assert_eq!(
+        catalog.language_name(Locale::Chinese, "zh-Hant"),
+        "繁体中文"
+    );
+    assert_eq!(catalog.language_name(Locale::English, "FR"), "French");
+    assert_eq!(catalog.language_name(Locale::Chinese, "DE"), "德语");
+}

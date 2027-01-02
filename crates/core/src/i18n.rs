@@ -37,11 +37,23 @@ impl Catalog {
         CATALOG.get_or_init(Self::bundled)
     }
     pub fn language_name<'a>(&'a self, locale: Locale, code: &'a str) -> &'a str {
-        let key = match code {
-            "auto" => "language_auto",
-            "zh-CN" | "zh-Hans" | "zh" => "language_zh-CN",
-            "zh-TW" | "zh-Hant" => "language_zh-TW",
-            _ => match code.split('-').next().unwrap_or(code) {
+        let lower = code.trim().to_ascii_lowercase();
+        let key = if lower == "auto" {
+            "language_auto"
+        } else if lower == "zh"
+            || lower.starts_with("zh-hans")
+            || lower == "zh-sg"
+            || lower == "zh-cn"
+        {
+            "language_zh-CN"
+        } else if lower.starts_with("zh-hant")
+            || lower == "zh-hk"
+            || lower == "zh-mo"
+            || lower == "zh-tw"
+        {
+            "language_zh-TW"
+        } else {
+            match lower.split('-').next().unwrap_or(&lower) {
                 "en" => "language_en",
                 "ja" => "language_ja",
                 "ko" => "language_ko",
@@ -50,7 +62,7 @@ impl Catalog {
                 "es" => "language_es",
                 "ru" => "language_ru",
                 _ => return code,
-            },
+            }
         };
         self.text(locale, key)
     }

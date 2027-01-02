@@ -273,6 +273,9 @@ impl TranslationView {
     }
 
     fn persist_preferences(&mut self, cx: &App) {
+        if self.pinned {
+            return;
+        }
         let from = self
             .from
             .read(cx)
@@ -299,6 +302,16 @@ impl TranslationView {
             _ => TranslationChannel::Google,
         };
         if let Err(error) = SettingsDatabase::open(&self.directory).and_then(|db| {
+            if channel == TranslationChannel::Model {
+                let bound = db
+                    .model_routes()?
+                    .translation
+                    .map(|route| route.profile_id)
+                    .ok_or_else(|| anyhow::anyhow!("translation_model_unconfigured"))?;
+                db.select_translation_route(TranslationChannel::Model, Some(&bound))?;
+            } else {
+                db.select_translation_route(channel, None)?;
+            }
             db.update_application(|app| {
                 app.translation.alternate_target = resolve_alternate_target(
                     to,
@@ -307,7 +320,6 @@ impl TranslationView {
                 );
                 app.translation.source = from.into();
                 app.translation.target = to.into();
-                app.translation.channel = channel;
                 Ok(())
             })
         }) {
@@ -410,29 +422,58 @@ impl TranslationView {
         self.output.update(cx, |v, cx| v.set_value("", window, cx));
         self.status = None;
         self.actual_languages = None;
+        let pinned = self.pinned;
         let directory = self.directory.clone();
         let (send, receive) = async_channel::unbounded::<Event>();
         self.background.dispatch(async move {
             let prepare = || -> Result<_, String> {
                 let db = SettingsDatabase::open(&directory).map_err(|e| e.to_string())?;
-                let mut saved_translation = None;
-                db.update_application(|next| {
-                    next.translation.alternate_target = resolve_alternate_target(
+                let mut app = if pinned {
+                    let mut app = db.load_application().map_err(|e| e.to_string())?;
+                    app.translation.alternate_target = resolve_alternate_target(
                         &to,
-                        &next.translation.target,
-                        &next.translation.alternate_target,
+                        &app.translation.target,
+                        &app.translation.alternate_target,
                     );
-                    next.translation.channel = channel;
-                    next.translation.source = from.clone();
-                    next.translation.target = to.clone();
-                    saved_translation = Some(next.translation.clone());
-                    Ok(())
-                })
-                .map_err(|e| e.to_string())?;
-                let mut app = db.load_application().map_err(|e| e.to_string())?;
-                if let Some(translation) = saved_translation {
-                    app.translation = translation;
-                }
+                    app.translation.channel = channel;
+                    app.translation.source = from.clone();
+                    app.translation.target = to.clone();
+                    app
+                } else {
+                    if channel == TranslationChannel::Model {
+                        let bound = db
+                            .model_routes()
+                            .map_err(|e| e.to_string())?
+                            .translation
+                            .map(|route| route.profile_id);
+                        if let Some(profile_id) = bound.as_deref() {
+                            db.select_translation_route(
+                                TranslationChannel::Model,
+                                Some(profile_id),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        } else {
+                            return Err("translation_model_unconfigured".into());
+                        }
+                    } else {
+                        db.select_translation_route(channel, None)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let mut snapshot = None;
+                    db.update_application(|next| {
+                        next.translation.alternate_target = resolve_alternate_target(
+                            &to,
+                            &next.translation.target,
+                            &next.translation.alternate_target,
+                        );
+                        next.translation.source = from.clone();
+                        next.translation.target = to.clone();
+                        snapshot = Some(next.clone());
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())?;
+                    snapshot.ok_or_else(|| "invalid_request".to_owned())?
+                };
                 let vision = image.is_some()
                     && app.translation.screenshot_mode == ScreenshotTranslationMode::Vision;
                 if vision {
@@ -577,6 +618,11 @@ fn display_error(error: &anyhow::Error, locale: Locale) -> String {
 
 pub(crate) fn friendly_error(error: &str, locale: Locale) -> String {
     let catalog = vane_core::i18n::Catalog::global();
+    if error == "translation_model_unconfigured" {
+        return catalog
+            .text(locale, "translation_model_unconfigured")
+            .into();
+    }
     let key = format!("service_{error}");
     let text = catalog.text(locale, &key);
     if text == key {
@@ -643,33 +689,30 @@ impl Render for TranslationView {
                     .border_b_1()
                     .border_color(rgb(p.border))
                     .child(
-                        {
-                            let button = crate::shell::icon_pill(
-                                if self.embedded {
-                                    "translation-back"
-                                } else {
-                                    "pin-translation"
-                                },
-                                if self.embedded {
-                                    gpui_kit::assets::IconName::ArrowLeft
-                                } else {
-                                    gpui_kit::assets::IconName::Pin
-                                },
-                                text(if self.embedded {
-                                    "back"
-                                } else if self.pinned {
-                                    "pinned"
-                                } else {
-                                    "translation_pin"
-                                }),
+                        if self.embedded {
+                            crate::shell::icon_pill(
+                                "translation-back",
+                                gpui_kit::assets::IconName::ArrowLeft,
+                                text("back"),
                                 p,
                                 cx,
-                            );
-                            if !self.embedded && self.pinned {
-                                crate::shell::style_pill(button, true, p, cx)
-                            } else {
-                                button
-                            }
+                            )
+                        } else if self.pinned {
+                            crate::shell::active_icon_pill(
+                                "pin-translation",
+                                gpui_kit::assets::IconName::Pin,
+                                text("pinned"),
+                                p,
+                                cx,
+                            )
+                        } else {
+                            crate::shell::icon_pill(
+                                "pin-translation",
+                                gpui_kit::assets::IconName::Pin,
+                                text("translation_pin"),
+                                p,
+                                cx,
+                            )
                         }
                         .on_click(cx.listener(|v, _, window, cx| {
                             if v.embedded {
@@ -796,7 +839,11 @@ impl Render for TranslationView {
                                             } else {
                                                 source
                                             };
-                                            let source = normalize_detected_language(source);
+                                            let mut source = normalize_detected_language(source);
+                                            if source == target {
+                                                source =
+                                                    if target == "en" { "zh-CN" } else { "en" };
+                                            }
                                             v.from.update(cx, |s, cx| {
                                                 s.set_selected_value(&target, w, cx)
                                             });
@@ -873,6 +920,7 @@ impl Render for TranslationView {
                                 .gap_2()
                                 .children((0..paragraph_count).map(|index| {
                                     Button::new(("paragraph", index))
+                                        .rounded_full()
                                         .label(format!("¶ {}", index + 1))
                                         .on_click(cx.listener(move |v, _, _, cx| {
                                             v.aligned_paragraph = index;
@@ -1014,6 +1062,7 @@ pub(crate) fn open_input(
                     view.update(cx, |view, cx| {
                         view.locale = locale;
                         view.background = background;
+                        view.reload_from_settings(window, cx);
                         if let Some(image) = image {
                             view.run(Some(image), window, cx);
                         }
@@ -1074,7 +1123,7 @@ mod tests {
     fn typed_missing_ocr_languages_selects_localized_installation_help() {
         let error = anyhow::Error::new(crate::windows_ocr::MissingOcrLanguages)
             .context("native adapter context");
-        let catalog = vane_core::i18n::Catalog::bundled();
+        let catalog = vane_core::i18n::Catalog::global();
         for locale in [Locale::English, Locale::Chinese] {
             assert_eq!(
                 display_error(&error, locale),

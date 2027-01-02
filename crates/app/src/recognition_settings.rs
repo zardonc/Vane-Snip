@@ -112,7 +112,7 @@ fn key(action: &DefaultRecognition) -> String {
 
 pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> SettingPage {
     let locale = view.locale();
-    let catalog = Catalog::bundled();
+    let catalog = Catalog::global();
     let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
     let settings = current(view);
     let kinds = [
@@ -127,21 +127,21 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     let mut options = vec![
         (
             "offline".into(),
-            localized(&catalog, locale, "extract_text").into(),
+            localized(catalog, locale, "extract_text").into(),
         ),
         (
             "auto".into(),
-            localized(&catalog, locale, "recognition_auto").into(),
+            localized(catalog, locale, "recognition_auto").into(),
         ),
         (
             "last".into(),
-            localized(&catalog, locale, "recognition_last_used").into(),
+            localized(catalog, locale, "recognition_last_used").into(),
         ),
     ];
     options.extend(kinds.iter().map(|(kind, text_key)| {
         (
             key(&DefaultRecognition::Builtin(*kind)).into(),
-            localized(&catalog, locale, text_key).into(),
+            localized(catalog, locale, text_key).into(),
         )
     }));
     options.extend(settings.custom.iter().map(|p| {
@@ -153,7 +153,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     let get = cx.weak_entity();
     let set = cx.weak_entity();
     let default = SettingItem::new(
-        localized(&catalog, locale, "recognition_default_action"),
+        localized(catalog, locale, "recognition_default_action"),
         SettingField::dropdown(
             options,
             move |cx| {
@@ -195,7 +195,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     )
     .id("recognition-default");
 
-    let restore_label = localized(&catalog, locale, "recognition_restore_default");
+    let restore_label = localized(catalog, locale, "recognition_restore_default");
     let mut builtins = Vec::new();
     for (index, (kind, text_key)) in kinds
         .into_iter()
@@ -206,7 +206,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let set = cx.weak_entity();
         builtins.push(
             SettingItem::new(
-                localized(&catalog, locale, text_key),
+                localized(catalog, locale, text_key),
                 SettingField::input(
                     move |cx| {
                         get.read_with(cx, |view, _| current(view).prompt(kind).to_owned().into())
@@ -232,6 +232,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 let weak = weak.clone();
                 div().child(
                     Button::new(("restore-prompt", index))
+                        .rounded_full()
                         .label(restore_label.clone())
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |view, cx| {
@@ -243,11 +244,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             .id(format!("recognition-restore-{index}")),
         );
     }
-    let name_label = localized(&catalog, locale, "recognition_prompt_name");
-    let body_label = localized(&catalog, locale, "recognition_prompt_body");
-    let move_up_label = localized(&catalog, locale, "recognition_move_up");
-    let move_down_label = localized(&catalog, locale, "recognition_move_down");
-    let delete_label = localized(&catalog, locale, "recognition_delete");
+    let name_label = localized(catalog, locale, "recognition_prompt_name");
+    let body_label = localized(catalog, locale, "recognition_prompt_body");
+    let move_up_label = localized(catalog, locale, "recognition_move_up");
+    let move_down_label = localized(catalog, locale, "recognition_move_down");
+    let delete_label = localized(catalog, locale, "recognition_delete");
     let mut custom = Vec::new();
     for (index, preset) in settings.custom.iter().enumerate() {
         let id = preset.id;
@@ -328,6 +329,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     let weak = weak.clone();
                     row = row.child(
                         Button::new((operation, index))
+                            .rounded_full()
                             .icon(icon)
                             .accessibility_label(tooltip.clone())
                             .tooltip(tooltip)
@@ -373,8 +375,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         );
     }
     let weak = cx.weak_entity();
-    let add_label = localized(&catalog, locale, "recognition_add_prompt");
-    let new_prompt_name = localized(&catalog, locale, "recognition_new_prompt");
+    let add_label = localized(catalog, locale, "recognition_add_prompt");
+    let new_prompt_name = localized(catalog, locale, "recognition_new_prompt");
     custom.push(
         SettingItem::render(move |_, _, cx| {
             let weak = weak.clone();
@@ -420,7 +422,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let set = cx.weak_entity();
         image_fields.push(
             SettingItem::new(
-                localized(&catalog, locale, text_key),
+                localized(catalog, locale, text_key),
                 SettingField::input(
                     move |cx| {
                         get.read_with(cx, |view, _| {
@@ -436,11 +438,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     },
                     move |value: gpui::SharedString, cx| {
                         let _ = set.update(cx, |view, cx| {
-                            let catalog = Catalog::bundled();
+                            let catalog = Catalog::global();
                             match parse_image_setting(
                                 dimension,
                                 value.as_str(),
-                                &catalog,
+                                catalog,
                                 view.locale(),
                             ) {
                                 Ok(number) => {
@@ -468,25 +470,25 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             .id(format!("recognition-image-{dimension}")),
         );
     }
-    let mut page = SettingPage::new(localized(&catalog, locale, "recognition_settings"))
+    let mut page = SettingPage::new(localized(catalog, locale, "recognition_settings"))
         .group(
             SettingGroup::new()
-                .title(localized(&catalog, locale, "recognition_default_group"))
+                .title(localized(catalog, locale, "recognition_default_group"))
                 .item(default),
         )
         .group(
             SettingGroup::new()
-                .title(localized(&catalog, locale, "recognition_builtin_group"))
+                .title(localized(catalog, locale, "recognition_builtin_group"))
                 .items(builtins),
         )
         .group(
             SettingGroup::new()
-                .title(localized(&catalog, locale, "recognition_custom_group"))
+                .title(localized(catalog, locale, "recognition_custom_group"))
                 .items(custom),
         )
         .group(
             SettingGroup::new()
-                .title(localized(&catalog, locale, "recognition_image_group"))
+                .title(localized(catalog, locale, "recognition_image_group"))
                 .items(image_fields),
         );
     if let Some(notice) = view.recognition_notice.clone() {

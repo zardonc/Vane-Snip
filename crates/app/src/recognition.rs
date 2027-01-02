@@ -116,8 +116,8 @@ pub(crate) fn preset_choices_from(
 }
 
 pub(crate) fn preset_choices(cx: &App, locale: Locale) -> Vec<(String, RecognitionMode)> {
-    let catalog = Catalog::bundled();
-    preset_choices_from(&configured_settings(cx), &catalog, locale)
+    let catalog = Catalog::global();
+    preset_choices_from(&configured_settings(cx), catalog, locale)
 }
 
 fn remember_mode(mode: RecognitionMode, cx: &App) {
@@ -138,15 +138,24 @@ fn remember_mode(mode: RecognitionMode, cx: &App) {
     }
 }
 
-pub(crate) fn model_error_message(error: &str, locale: Locale) -> String {
-    let catalog = Catalog::global();
-    let key = format!("models_error_{error}");
-    let text = catalog.text(locale, &key);
-    if text == key {
-        catalog.text(locale, "models_error_unknown").into()
-    } else {
-        text.into()
-    }
+pub(crate) fn model_error_message(error: &vane_core::llm::LlmError, locale: Locale) -> String {
+    use vane_core::llm::LlmError;
+    let key = match error {
+        LlmError::Cancelled => "models_error_cancelled",
+        LlmError::CredentialMissing => "models_error_credential_missing",
+        LlmError::Unconfigured => "models_error_unconfigured",
+        LlmError::CredentialUnreadable => "models_error_credential_unreadable",
+        LlmError::AuthFailed => "models_error_auth_failed",
+        LlmError::QuotaOrRateLimited => "models_error_quota_or_rate_limited",
+        LlmError::Timeout => "models_error_timeout",
+        LlmError::Network => "models_error_network",
+        LlmError::ServiceUnavailable => "models_error_service_unavailable",
+        LlmError::InvalidResponse => "models_error_invalid_response",
+        LlmError::InvalidRequest | LlmError::DeepLChineseScriptUnsupported => {
+            "models_error_invalid_request"
+        }
+    };
+    Catalog::global().text(locale, key).into()
 }
 
 enum AutoEvent {
@@ -378,7 +387,7 @@ pub struct ResultWindow {
     manager: OcrManager,
     background: Rc<Background>,
     locale: Locale,
-    catalog: Catalog,
+    catalog: &'static Catalog,
     pinned: bool,
     mode: RecognitionMode,
     focus: gpui::FocusHandle,
@@ -473,9 +482,9 @@ impl ResultWindow {
             }
             true
         });
-        let catalog = Catalog::bundled();
+        let catalog = Catalog::global();
         let settings = configured_settings(cx);
-        let preset_choices = preset_choices_from(&settings, &catalog, locale);
+        let preset_choices = preset_choices_from(&settings, catalog, locale);
         let profiles = load_profiles(cx);
         let mut view = Self {
             input_request,
@@ -513,7 +522,7 @@ impl ResultWindow {
     }
     fn refresh_cache(&mut self, cx: &App) {
         let settings = configured_settings(cx);
-        self.preset_choices = preset_choices_from(&settings, &self.catalog, self.locale);
+        self.preset_choices = preset_choices_from(&settings, self.catalog, self.locale);
         self.profiles = load_profiles(cx);
     }
     fn resolve_continue_ai_mode(
@@ -964,7 +973,7 @@ impl ResultWindow {
         } else if error.is::<ContinueAiUnconfigured>() {
             self.text("continue_ai_unconfigured")
         } else if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
-            model_error_message(error.code(), self.locale)
+            model_error_message(error, self.locale)
         } else {
             self.text("recognition_failed")
         }
@@ -1136,11 +1145,13 @@ impl Render for ResultWindow {
                 );
             } else if output.produced_by_model {
                 use vane_core::recognition::RecognizedType;
-                let code = self.detected_type == Some(RecognizedType::Code);
+                let code = self.detected_type == Some(RecognizedType::Code)
+                    || self.mode == RecognitionMode::Preset(RecognizedType::Code);
                 let stage = match self.detected_type {
                     Some(RecognizedType::Table) => p.sage,
                     Some(RecognizedType::Formula) => p.ice,
-                    Some(RecognizedType::Code) => 0x141619,
+                    Some(RecognizedType::Code) => vane_core::theme::CODE_STAGE_BG,
+                    _ if code => vane_core::theme::CODE_STAGE_BG,
                     _ => p.surface,
                 };
                 reading = reading.child(
@@ -1148,8 +1159,12 @@ impl Render for ResultWindow {
                         .p_4()
                         .rounded(px(24.))
                         .bg(rgb(stage))
-                        .text_color(rgb(if code { 0xf5f3f1 } else { p.ink }))
-                        .when(code, |v| v.font_family("JetBrains Mono"))
+                        .text_color(rgb(if code {
+                            vane_core::theme::CODE_STAGE_INK
+                        } else {
+                            p.ink
+                        }))
+                        .when(code, |v| v.font_family(vane_core::theme::MONO_FONTS[0]))
                         .child(
                             div()
                                 .p_4()
@@ -1157,35 +1172,14 @@ impl Render for ResultWindow {
                                 .when(self.detected_type == Some(RecognizedType::Table), |v| {
                                     v.bg(rgb(p.canvas))
                                 })
-                                .child({
-                                    let mut tv =
-                                        TextView::markdown("recognized-ai", output.text.clone())
-                                            .selectable(true)
-                                            .on_link_click(|_, _, _, _| {});
-                                    if code {
-                                        let mut code_block = gpui::StyleRefinement::default()
-                                            .bg(rgb(0x1f2329))
-                                            .text_color(rgb(0xf5f3f1));
-                                        code_block.corner_radii.top_left = Some(px(12.).into());
-                                        code_block.corner_radii.top_right = Some(px(12.).into());
-                                        code_block.corner_radii.bottom_left = Some(px(12.).into());
-                                        code_block.corner_radii.bottom_right = Some(px(12.).into());
-                                        let style = gpui_kit::component::text::TextViewStyle {
-                                            highlight_theme:
-                                                gpui_kit::component::highlighter::HighlightTheme::default_dark(),
-                                            code_block,
-                                            inline_code: gpui::HighlightStyle {
-                                                color: Some(rgb(0xf5f3f1).into()),
-                                                background_color: Some(rgb(0x282d36).into()),
-                                                ..Default::default()
-                                            },
-                                            is_dark: true,
-                                            ..Default::default()
-                                        };
-                                        tv = tv.style(style);
-                                    }
-                                    tv
-                                }),
+                                .child(
+                                    // Rely on gpui-base's inherit_text_color so prose, headings,
+                                    // unfenced code, fenced blocks, borders, and language badges
+                                    // all adapt to the dark code stage even in Light mode.
+                                    TextView::markdown("recognized-ai", output.text.clone())
+                                        .selectable(true)
+                                        .on_link_click(|_, _, _, _| {}),
+                                ),
                         ),
                 );
             } else if output.mode == RecognitionMode::Text {
@@ -1291,7 +1285,7 @@ impl Render for ResultWindow {
                         let badge_bg = if is_remote { p.peach } else { p.sage };
                         let badge_fg = if is_remote { p.peach_ink } else { p.sage_ink };
                         let badge_text = if let Some(kind) = self.detected_type {
-                            let name = recognized_type_label(&self.catalog, self.locale, kind);
+                            let name = recognized_type_label(self.catalog, self.locale, kind);
                             if is_model_output {
                                 let scope = self.text(if self.remote_model {
                                     "remote_badge_tag"
@@ -1994,7 +1988,7 @@ mod tests {
     }
     #[test]
     fn preset_choices_exclude_duplicate_qr_and_disambiguate_text_labels() {
-        let catalog = Catalog::bundled();
+        let catalog = Catalog::global();
         let mut settings = vane_core::recognition::RecognitionSettings::default();
         settings.custom.push(vane_core::recognition::CustomPreset {
             id: 7,
@@ -2002,7 +1996,7 @@ mod tests {
             prompt: "Summarize".into(),
         });
         for locale in [Locale::English, Locale::Chinese] {
-            let choices = preset_choices_from(&settings, &catalog, locale);
+            let choices = preset_choices_from(&settings, catalog, locale);
             assert!(
                 choices.iter().all(|(_, mode)| *mode != RecognitionMode::Qr),
                 "preset choices must not duplicate top-level DecodeQr"
@@ -2033,7 +2027,7 @@ mod tests {
     #[test]
     fn recognized_type_header_labels_are_localized() {
         use vane_core::recognition::RecognizedType as Kind;
-        let catalog = Catalog::bundled();
+        let catalog = Catalog::global();
         for kind in [
             Kind::Text,
             Kind::Table,
@@ -2043,8 +2037,8 @@ mod tests {
             Kind::Qr,
             Kind::Question,
         ] {
-            let en = recognized_type_label(&catalog, Locale::English, kind);
-            let zh = recognized_type_label(&catalog, Locale::Chinese, kind);
+            let en = recognized_type_label(catalog, Locale::English, kind);
+            let zh = recognized_type_label(catalog, Locale::Chinese, kind);
             assert!(!en.is_empty());
             assert!(!zh.is_empty());
             assert_ne!(en, zh, "expected localized label for {kind:?}");
@@ -2112,7 +2106,7 @@ mod tests {
         assert!(ShortcutAction::GLOBAL.contains(&ShortcutAction::CaptureRecognize));
         assert!(ShortcutAction::CaptureRecognize.is_global());
         assert_eq!(ShortcutAction::CaptureRecognize.default_binding(), None);
-        let catalog = Catalog::bundled();
+        let catalog = Catalog::global();
         assert_eq!(
             catalog.shortcut_label(Locale::English, ShortcutAction::CaptureRecognize),
             "Capture & recognize"
@@ -2125,27 +2119,32 @@ mod tests {
 
     #[test]
     fn model_error_messages_do_not_use_translation_copy() {
-        for code in [
-            "cancelled",
-            "credential_missing",
-            "unconfigured",
-            "credential_unreadable",
-            "credential_store_unavailable",
-            "auth_failed",
-            "quota_or_rate_limited",
-            "timeout",
-            "network_error",
-            "service_unavailable",
-            "invalid_response",
-            "invalid_request",
+        use vane_core::llm::LlmError;
+        let unknown_en = Catalog::global().text(Locale::English, "models_error_unknown");
+        let unknown_zh = Catalog::global().text(Locale::Chinese, "models_error_unknown");
+        for error in [
+            LlmError::Cancelled,
+            LlmError::CredentialMissing,
+            LlmError::Unconfigured,
+            LlmError::CredentialUnreadable,
+            LlmError::AuthFailed,
+            LlmError::QuotaOrRateLimited,
+            LlmError::Timeout,
+            LlmError::Network,
+            LlmError::ServiceUnavailable,
+            LlmError::InvalidResponse,
+            LlmError::InvalidRequest,
+            LlmError::DeepLChineseScriptUnsupported,
         ] {
-            let en = model_error_message(code, Locale::English);
-            let zh = model_error_message(code, Locale::Chinese);
+            let en = model_error_message(&error, Locale::English);
+            let zh = model_error_message(&error, Locale::Chinese);
+            assert_ne!(en, unknown_en, "{error:?} fell back to unknown");
+            assert_ne!(zh, unknown_zh, "{error:?} fell back to unknown");
             assert!(
                 !en.is_empty() && !en.to_ascii_lowercase().contains("translation"),
-                "{code}: {en}"
+                "{error:?}: {en}"
             );
-            assert!(!zh.is_empty() && !zh.contains("翻译"), "{code}: {zh}");
+            assert!(!zh.is_empty() && !zh.contains("翻译"), "{error:?}: {zh}");
         }
     }
 }

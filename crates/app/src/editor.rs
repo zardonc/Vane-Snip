@@ -1704,6 +1704,7 @@ impl Render for Editor {
             .child(
                 div()
                     .occlude()
+                    .whitespace_nowrap()
                     .px_3()
                     .py_1()
                     .rounded_full()

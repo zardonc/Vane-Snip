@@ -6,6 +6,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use gpui_kit::component::{
+    ActiveTheme,
     button::{DropdownButton, Toggle},
     clipboard::Clipboard,
     input::{Editor as SourceEditor, EditorState},
@@ -1164,7 +1165,7 @@ impl Render for ResultWindow {
                         } else {
                             p.ink
                         }))
-                        .when(code, |v| v.font_family(vane_core::theme::MONO_FONTS[0]))
+                        .when(code, |v| v.font_family(cx.theme().mono_font_family.clone()))
                         .child(
                             div()
                                 .p_4()

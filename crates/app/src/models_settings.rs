@@ -34,6 +34,43 @@ fn label(locale: Locale, key: &str) -> String {
     vane_core::i18n::Catalog::global().text(locale, key).into()
 }
 
+fn credential_scope_badge(
+    is_local: bool,
+    status: CredentialStatus,
+    palette: vane_core::theme::Palette,
+    locale: Locale,
+) -> gpui::Div {
+    let unreadable = status == CredentialStatus::Unreadable;
+    let use_sage = is_local && !unreadable;
+    div()
+        .rounded_full()
+        .px_2()
+        .bg(rgb(if use_sage {
+            palette.sage
+        } else {
+            palette.peach
+        }))
+        .text_color(rgb(if use_sage {
+            palette.sage_ink
+        } else {
+            palette.peach_ink
+        }))
+        .child(if unreadable {
+            label(locale, "models_key_unreadable")
+        } else if is_local {
+            label(
+                locale,
+                if status == CredentialStatus::Missing {
+                    "local_keyless"
+                } else {
+                    "models_dpapi_encrypted_local"
+                },
+            )
+        } else {
+            label(locale, "models_dpapi_encrypted_remote")
+        })
+}
+
 impl ProfileField {
     fn key(self) -> &'static str {
         match self {
@@ -233,37 +270,7 @@ fn profile_entries(
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child({
-                            let unreadable = status == CredentialStatus::Unreadable;
-                            let use_sage = local && !unreadable;
-                            div()
-                                .rounded_full()
-                                .px_2()
-                                .bg(rgb(if use_sage {
-                                    palette.sage
-                                } else {
-                                    palette.peach
-                                }))
-                                .text_color(rgb(if use_sage {
-                                    palette.sage_ink
-                                } else {
-                                    palette.peach_ink
-                                }))
-                                .child(if unreadable {
-                                    label(locale, "models_key_unreadable")
-                                } else if local {
-                                    label(
-                                        locale,
-                                        if status == CredentialStatus::Missing {
-                                            "local_keyless"
-                                        } else {
-                                            "models_dpapi_encrypted_local"
-                                        },
-                                    )
-                                } else {
-                                    label(locale, "models_dpapi_encrypted_remote")
-                                })
-                        })
+                        .child(credential_scope_badge(local, status, palette, locale))
                         .child(
                             Button::new(("model-edit", index))
                                 .rounded_full()
@@ -620,14 +627,17 @@ fn routing_group(
                     options,
                     move |cx| {
                         get.read_with(cx, |view, _| {
+                            let routes = view.settings.model_routes().unwrap_or_default();
                             if slot == TaskSlot::Translation {
                                 use vane_core::settings::TranslationChannel;
                                 let channel = view.settings.current().translation.channel;
                                 if channel != TranslationChannel::Model {
                                     return format!("@{channel:?}").into();
                                 }
+                                if routes.translation.is_none() {
+                                    return "@Google".into();
+                                }
                             }
-                            let routes = view.settings.model_routes().unwrap_or_default();
                             let route = routes.route(slot).cloned();
                             route.map(|r| r.profile_id).unwrap_or_default().into()
                         })
@@ -760,37 +770,7 @@ fn draft_groups(
                     (local, status)
                 });
         fields.push(SettingItem::render(move |_, _, _| {
-            let unreadable = status == CredentialStatus::Unreadable;
-            let use_sage = is_local && !unreadable;
-            div().child(
-                div()
-                    .bg(rgb(if use_sage {
-                        palette.sage
-                    } else {
-                        palette.peach
-                    }))
-                    .text_color(rgb(if use_sage {
-                        palette.sage_ink
-                    } else {
-                        palette.peach_ink
-                    }))
-                    .rounded_full()
-                    .px_2()
-                    .child(if unreadable {
-                        label(locale, "models_key_unreadable")
-                    } else if is_local {
-                        label(
-                            locale,
-                            if status == CredentialStatus::Missing {
-                                "local_keyless"
-                            } else {
-                                "models_dpapi_encrypted_local"
-                            },
-                        )
-                    } else {
-                        label(locale, "models_dpapi_encrypted_remote")
-                    }),
-            )
+            div().child(credential_scope_badge(is_local, status, palette, locale))
         }));
         for (field, title_key) in [
             (ProfileField::Name, "recognition_prompt_name"),

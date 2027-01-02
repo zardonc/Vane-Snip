@@ -102,4 +102,49 @@ fn theme_and_channel_selection_survive_reopening(cx: &mut gpui::TestAppContext) 
         )
     });
     assert_eq!(language_label(Locale::Chinese, "fr"), "法语");
+
+    // Round-trip Model -> Google -> Model inside TranslationView preserves Slot 1
+    // binding and model_override instead of acting as a one-way trapdoor.
+    let mut routes = db.model_routes().unwrap();
+    routes.translation.as_mut().unwrap().model_override = Some("custom-model".into());
+    db.save_model_routes(&routes).unwrap();
+    for channel in ["Google", "Model"] {
+        next.update(|window, cx| {
+            reopened.update(cx, |v, cx| {
+                v.provider.update(cx, |state, cx| {
+                    state.set_selected_value(&channel, window, cx);
+                    cx.emit(SelectEvent::<Choices>::Confirm(Some(channel)));
+                });
+            });
+        });
+        next.run_until_parked();
+    }
+    assert_eq!(
+        db.load_application().unwrap().translation.channel,
+        TranslationChannel::Model
+    );
+    let saved_route = db.model_routes().unwrap().translation.unwrap();
+    assert_eq!(saved_route.profile_id, "local");
+    assert_eq!(saved_route.model_override.as_deref(), Some("custom-model"));
+    next.update(|_, cx| assert!(reopened.read(cx).status.is_none()));
+
+    // Changing only target language after Settings switched channel must not
+    // overwrite channel back to the open window's stale provider selection.
+    db.update_application(|app| {
+        app.translation.channel = TranslationChannel::DeepLFree;
+        Ok(())
+    })
+    .unwrap();
+    next.update(|window, cx| {
+        reopened.update(cx, |v, cx| {
+            v.to.update(cx, |state, cx| {
+                state.set_selected_value(&"ja", window, cx);
+                cx.emit(SelectEvent::<Choices>::Confirm(Some("ja")));
+            });
+        });
+    });
+    next.run_until_parked();
+    let app = db.load_application().unwrap();
+    assert_eq!(app.translation.target, "ja");
+    assert_eq!(app.translation.channel, TranslationChannel::DeepLFree);
 }

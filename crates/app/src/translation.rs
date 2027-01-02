@@ -179,26 +179,21 @@ fn picker_choices(items: &[&'static str], locale: Locale) -> Choices {
     )
 }
 
-fn persist_translation_route(
+fn channel_index(channel: TranslationChannel) -> usize {
+    match channel {
+        TranslationChannel::Google => 0,
+        TranslationChannel::Microsoft => 1,
+        TranslationChannel::Model => 2,
+        TranslationChannel::DeepLFree => 3,
+        TranslationChannel::DeepLPro => 4,
+    }
+}
+
+fn persist_languages(
     db: &SettingsDatabase,
-    channel: TranslationChannel,
     from: &str,
     to: &str,
-    skip_slot_one_for_vision: bool,
 ) -> anyhow::Result<vane_core::settings::ApplicationSettings> {
-    if !skip_slot_one_for_vision {
-        if channel == TranslationChannel::Model {
-            let bound = db
-                .model_routes()?
-                .translation
-                .map(|route| route.profile_id)
-                .ok_or_else(|| anyhow::Error::new(TranslationModelUnconfigured))?;
-            db.select_translation_route(TranslationChannel::Model, Some(&bound))?;
-        } else {
-            db.select_translation_route(channel, None)?;
-        }
-    }
-    let mut snapshot = None;
     db.update_application(|next| {
         next.translation.alternate_target = resolve_alternate_target(
             to,
@@ -207,10 +202,44 @@ fn persist_translation_route(
         );
         next.translation.source = from.into();
         next.translation.target = to.into();
-        snapshot = Some(next.clone());
+        Ok(())
+    })
+}
+
+/// Update the active translation channel in TranslationView without erasing
+/// Settings Slot 1's saved model binding (so Model -> Google -> Model works).
+fn persist_channel(db: &SettingsDatabase, channel: TranslationChannel) -> anyhow::Result<()> {
+    if channel == TranslationChannel::Model && db.model_routes()?.translation.is_none() {
+        return Err(anyhow::Error::new(TranslationModelUnconfigured));
+    }
+    db.update_application(|next| {
+        next.translation.channel = channel;
         Ok(())
     })?;
-    snapshot.ok_or_else(|| anyhow::anyhow!("invalid_request"))
+    Ok(())
+}
+
+fn persist_translation_route(
+    db: &SettingsDatabase,
+    channel: TranslationChannel,
+    from: &str,
+    to: &str,
+    skip_slot_one_for_vision: bool,
+) -> anyhow::Result<vane_core::settings::ApplicationSettings> {
+    if !skip_slot_one_for_vision {
+        persist_channel(db, channel)?;
+    }
+    persist_languages(db, from, to)
+}
+
+fn fallback_channel_picker(db: &SettingsDatabase) -> &'static str {
+    let saved = db.load_application().ok().map(|a| a.translation.channel);
+    let has_model_route = db.model_routes().ok().and_then(|r| r.translation).is_some();
+    match saved {
+        Some(TranslationChannel::Model) if !has_model_route => "Google",
+        Some(channel) => channel_to_picker(channel),
+        None => "Google",
+    }
 }
 pub(crate) struct Back;
 impl gpui::EventEmitter<Back> for TranslationView {}
@@ -286,13 +315,7 @@ impl TranslationView {
             .and_then(|db| db.load_application())
             .unwrap_or_default()
             .translation;
-        let channel = match settings.channel {
-            TranslationChannel::Google => 0,
-            TranslationChannel::Microsoft => 1,
-            TranslationChannel::Model => 2,
-            TranslationChannel::DeepLFree => 3,
-            TranslationChannel::DeepLPro => 4,
-        };
+        let channel = channel_index(settings.channel);
         let view = Self {
             source: cx.new(|cx| TextareaState::new(window, cx)),
             output: cx.new(|cx| TextareaState::new(window, cx)),
@@ -332,21 +355,30 @@ impl TranslationView {
             options_open: false,
             aligned_paragraph: 0,
         };
-        for picker in [&view.from, &view.to, &view.provider] {
+        for picker in [&view.from, &view.to] {
             cx.subscribe_in(
                 picker,
                 window,
-                |view, _, _: &SelectEvent<Choices>, window, cx| {
-                    view.persist_preferences(window, cx);
+                |view, _, _: &SelectEvent<Choices>, _, cx| {
+                    view.persist_language_selection(cx);
                     cx.notify();
                 },
             )
             .detach();
         }
+        cx.subscribe_in(
+            &view.provider,
+            window,
+            |view, _, _: &SelectEvent<Choices>, window, cx| {
+                view.persist_provider_selection(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
         view
     }
 
-    fn persist_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn persist_language_selection(&mut self, cx: &mut Context<Self>) {
         if self.pinned {
             return;
         }
@@ -362,6 +394,18 @@ impl TranslationView {
             .selected_value()
             .copied()
             .unwrap_or("zh-CN");
+        match SettingsDatabase::open(&self.directory)
+            .and_then(|db| persist_languages(&db, from, to))
+        {
+            Ok(_) => self.status = None,
+            Err(error) => self.status = Some(display_error(&error, self.locale)),
+        }
+    }
+
+    fn persist_provider_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pinned {
+            return;
+        }
         let channel = picker_to_channel(
             self.provider
                 .read(cx)
@@ -369,16 +413,13 @@ impl TranslationView {
                 .copied()
                 .unwrap_or("Google"),
         );
-        match SettingsDatabase::open(&self.directory)
-            .and_then(|db| persist_translation_route(&db, channel, from, to, false))
-        {
-            Ok(_) => self.status = None,
+        match SettingsDatabase::open(&self.directory).and_then(|db| persist_channel(&db, channel)) {
+            Ok(()) => self.status = None,
             Err(error) => {
                 if error.is::<TranslationModelUnconfigured>()
-                    && let Ok(saved) =
-                        SettingsDatabase::open(&self.directory).and_then(|db| db.load_application())
+                    && let Ok(db) = SettingsDatabase::open(&self.directory)
                 {
-                    let reverted = channel_to_picker(saved.translation.channel);
+                    let reverted = fallback_channel_picker(&db);
                     self.provider
                         .update(cx, |s, cx| s.set_selected_value(&reverted, window, cx));
                 }
@@ -463,19 +504,13 @@ impl TranslationView {
             .copied()
             .unwrap_or("zh-CN")
             .to_owned();
-        let provider = self
-            .provider
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or("Google");
-        let channel = match provider {
-            "Microsoft" => TranslationChannel::Microsoft,
-            "Model" => TranslationChannel::Model,
-            "DeepL Free" => TranslationChannel::DeepLFree,
-            "DeepL Pro" => TranslationChannel::DeepLPro,
-            _ => TranslationChannel::Google,
-        };
+        let channel = picker_to_channel(
+            self.provider
+                .read(cx)
+                .selected_value()
+                .copied()
+                .unwrap_or("Google"),
+        );
         self.output_text.clear();
         if image.is_some() {
             self.source.update(cx, |v, cx| v.set_value("", window, cx));
@@ -582,6 +617,15 @@ impl TranslationView {
                             }
                             Event::Finished(result) => {
                                 view.cancellation = None;
+                                if let Err(error) = &result
+                                    && error.is::<TranslationModelUnconfigured>()
+                                    && let Ok(db) = SettingsDatabase::open(&view.directory)
+                                {
+                                    let reverted = fallback_channel_picker(&db);
+                                    view.provider.update(cx, |s, cx| {
+                                        s.set_selected_value(&reverted, window, cx)
+                                    });
+                                }
                                 view.status =
                                     result.err().map(|error| display_error(&error, view.locale));
                             }

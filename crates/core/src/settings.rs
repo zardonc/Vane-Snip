@@ -97,11 +97,28 @@ impl SettingsService {
         let current = database.load_application()?;
         Ok(Self { database, current })
     }
-    pub fn current(&self) -> &ApplicationSettings {
-        &self.current
+    pub fn current(&self) -> ApplicationSettings {
+        self.database
+            .load_application()
+            .unwrap_or_else(|_| self.current.clone())
     }
     pub fn database(&self) -> &SettingsDatabase {
         &self.database
+    }
+    pub fn model_profiles(&self) -> anyhow::Result<Vec<crate::config::ModelProfile>> {
+        self.database.model_profiles()
+    }
+    pub fn save_model_profile(&self, profile: &crate::config::ModelProfile) -> anyhow::Result<()> {
+        self.database.save_model_profile(profile)
+    }
+    pub fn delete_model_profile(&self, id: &str) -> anyhow::Result<()> {
+        self.database.delete_model_profile(id)
+    }
+    pub fn model_routes(&self) -> anyhow::Result<crate::config::ModelRoutes> {
+        self.database.model_routes()
+    }
+    pub fn save_model_routes(&self, routes: &crate::config::ModelRoutes) -> anyhow::Result<()> {
+        self.database.save_model_routes(routes)
     }
     pub fn save_translation(&mut self, translation: TranslationSettings) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -110,10 +127,19 @@ impl SettingsService {
                 && crate::translation::valid_language(&translation.alternate_target, false),
             "Invalid translation language"
         );
-        let mut next = self.database.load_application()?;
-        next.translation = translation;
-        self.database.save_application(&next)?;
-        self.current = next;
+        self.current = self.database.update_application(|next| {
+            next.translation = translation;
+            Ok(())
+        })?;
+        Ok(())
+    }
+    pub fn select_translation_route(
+        &mut self,
+        channel: TranslationChannel,
+        profile: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.database.select_translation_route(channel, profile)?;
+        self.current = self.database.load_application()?;
         Ok(())
     }
     pub fn save_recognition(
@@ -121,20 +147,20 @@ impl SettingsService {
         recognition: crate::recognition::RecognitionSettings,
     ) -> anyhow::Result<()> {
         recognition.validate()?;
-        let mut next = self.database.load_application()?;
-        next.recognition = recognition;
-        self.database.save_application(&next)?;
-        self.current = next;
+        self.current = self.database.update_application(|next| {
+            next.recognition = recognition;
+            Ok(())
+        })?;
         Ok(())
     }
     pub fn save_directory(&mut self, directory: std::path::PathBuf) -> anyhow::Result<()> {
         if !directory.is_absolute() {
             return Err(Feedback::AbsoluteSaveDirectory.into());
         }
-        let mut next = self.database.load_application()?;
-        next.save_directory = Some(directory);
-        self.database.save_application(&next)?;
-        self.current = next;
+        self.current = self.database.update_application(|next| {
+            next.save_directory = Some(directory);
+            Ok(())
+        })?;
         Ok(())
     }
     pub fn change_binding(
@@ -164,19 +190,35 @@ impl SettingsService {
                 .into());
             }
         }
-        let mut next = self.current.clone();
-        next.set_binding(action, key.clone());
+        let previous = self
+            .current
+            .bindings
+            .iter()
+            .find(|b| b.action == action)
+            .cloned();
+        let persist = || {
+            self.database
+                .update_application(|next| {
+                    next.set_binding(action, key.clone());
+                    Ok(())
+                })
+                .map(|_| ())
+        };
         if action.is_global() {
-            if let Err(error) =
-                registry.replace(action, key, || self.database.save_application(&next))
-            {
-                self.database.save_application(&self.current)?;
+            if let Err(error) = registry.replace(action, key.clone(), persist) {
+                self.database.update_application(|next| {
+                    next.bindings.retain(|b| b.action != action);
+                    if let Some(previous) = previous {
+                        next.bindings.push(previous);
+                    }
+                    Ok(())
+                })?;
                 return Err(error);
             }
         } else {
-            self.database.save_application(&next)?;
+            persist()?;
         }
-        self.current = next;
+        self.current = self.database.load_application()?;
         Ok(())
     }
     pub fn save_capture(
@@ -184,11 +226,11 @@ impl SettingsService {
         scope: FullscreenScope,
         output: FullscreenOutput,
     ) -> anyhow::Result<()> {
-        let mut next = self.database.load_application()?;
-        next.fullscreen_scope = scope;
-        next.fullscreen_output = output;
-        self.database.save_application(&next)?;
-        self.current = next;
+        self.current = self.database.update_application(|next| {
+            next.fullscreen_scope = scope;
+            next.fullscreen_output = output;
+            Ok(())
+        })?;
         Ok(())
     }
 }

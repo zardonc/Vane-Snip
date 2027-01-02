@@ -1,5 +1,6 @@
 //! Model profiles and task routes in the settings center.
 use crate::shell::{Shell, pill};
+use crate::windows_credentials::WindowsCredentials;
 use gpui::{Context, Window, div, prelude::*, rgb};
 use gpui_kit::component::{
     button::Button,
@@ -7,7 +8,7 @@ use gpui_kit::component::{
 };
 use vane_core::{
     config::{ModelProfile, ModelProtocol, ModelRoute},
-    credentials::{CredentialStatus, WindowsCredentials},
+    credentials::CredentialStatus,
     i18n::Locale,
     llm::{
         probe,
@@ -15,8 +16,40 @@ use vane_core::{
     },
 };
 
-fn label(locale: Locale, zh: &'static str, en: &'static str) -> &'static str {
-    if locale == Locale::Chinese { zh } else { en }
+pub(crate) struct ModelSettingsState {
+    pub(crate) model_draft: Option<vane_core::config::ModelProfile>,
+    pub(crate) model_timeout_text: String,
+    pub(crate) model_temperature_text: String,
+    pub(crate) model_key_input: gpui::Entity<crate::secret_input::SecretInput>,
+    pub(crate) deepl_key_input: gpui::Entity<crate::secret_input::SecretInput>,
+    pub(crate) model_notice: Option<String>,
+    pub(crate) model_probe_notice: Option<String>,
+    pub(crate) model_probe_generation: u64,
+    pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
+}
+
+fn label(locale: Locale, key: &str) -> String {
+    vane_core::i18n::Catalog::global().text(locale, key).into()
+}
+
+impl ProfileField {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Endpoint => "base",
+            Self::Model => "model",
+            Self::Timeout => "timeout",
+            Self::Temperature => "temperature",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+enum ProfileField {
+    Name,
+    Endpoint,
+    Model,
+    Timeout,
+    Temperature,
 }
 
 fn change_protocol(profile: &mut ModelProfile, protocol: ModelProtocol) {
@@ -34,11 +67,11 @@ fn change_protocol(profile: &mut ModelProfile, protocol: ModelProtocol) {
 }
 
 fn cancel_probe(view: &mut Shell) {
-    if let Some(cancel) = view.model_probe_cancel.take() {
+    if let Some(cancel) = view.models.model_probe_cancel.take() {
         cancel.cancel();
     }
-    view.model_probe_generation = view.model_probe_generation.wrapping_add(1);
-    view.model_probe_notice = None;
+    view.models.model_probe_generation = view.models.model_probe_generation.wrapping_add(1);
+    view.models.model_probe_notice = None;
 }
 
 fn credentials(view: &Shell) -> Result<WindowsCredentials, String> {
@@ -53,7 +86,7 @@ pub(crate) fn key_input(
     cx.subscribe(
         &input,
         |view, input, _: &crate::secret_input::Change, cx| {
-            if input == view.model_key_input {
+            if input == view.models.model_key_input {
                 cancel_probe(view);
                 cx.notify();
             }
@@ -64,7 +97,15 @@ pub(crate) fn key_input(
 }
 
 pub(crate) fn reset_key_input(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    view.model_key_input
+    view.models
+        .model_key_input
+        .update(cx, |input, cx| input.clear(window, cx));
+}
+
+pub(crate) fn reset_all_key_inputs(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    reset_key_input(view, window, cx);
+    view.models
+        .deepl_key_input
         .update(cx, |input, cx| input.clear(window, cx));
 }
 
@@ -76,30 +117,26 @@ fn spawn_probe_completion(
     generation: u64,
     cx: &mut Context<Shell>,
 ) {
-    view.model_probe_notice = Some(label(locale, "测试中…", "Testing…").into());
+    view.models.model_probe_notice = Some(label(locale, "models_testing"));
     cx.spawn(async move |this, cx| {
         if let Ok(result) = rx.recv().await {
             let _ = this.update(cx, |view, cx| {
-                if view.model_probe_generation == generation {
-                    view.model_probe_cancel = None;
-                    view.model_probe_notice = Some(match result {
+                if view.models.model_probe_generation == generation {
+                    view.models.model_probe_cancel = None;
+                    view.models.model_probe_notice = Some(match result {
                         Ok(result) => format!(
                             "{} · {} ms · {}",
                             if result.passed && vision {
-                                label(
-                                    locale,
-                                    "视觉探测通过（并非能力保证）",
-                                    "Vision check passed (not proof of capability)",
-                                )
+                                label(locale, "models_vision_check_passed_not_proof_of_capability")
                             } else if result.passed {
-                                "OK"
+                                "OK".into()
                             } else {
-                                label(locale, "未通过", "Failed")
+                                label(locale, "models_failed")
                             },
                             result.elapsed.as_millis(),
                             result.response
                         ),
-                        Err(error) => error.to_string(),
+                        Err(error) => crate::translation::friendly_error(error.code(), locale),
                     });
                     cx.notify();
                 }
@@ -109,13 +146,26 @@ fn spawn_probe_completion(
     .detach();
 }
 pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> SettingPage {
+    let profiles = view.settings.model_profiles().unwrap_or_default();
+    let entries = profile_entries(view, window, cx, &profiles);
+    let mut groups = translation_groups(view, window, cx);
+    groups.push(routing_group(view, window, cx, &profiles));
+    groups.push(
+        SettingGroup::new()
+            .title(label(view.locale(), "models_model_profiles"))
+            .items(entries),
+    );
+    groups.extend(draft_groups(view, window, cx));
+    SettingPage::new(label(view.locale(), "models_models_and_services")).groups(groups)
+}
+fn profile_entries(
+    view: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+    profiles: &[ModelProfile],
+) -> Vec<SettingItem> {
     let locale = view.locale();
     let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
-    let profiles = view
-        .settings
-        .database()
-        .model_profiles()
-        .unwrap_or_default();
     let mut entries = Vec::new();
     for (index, profile) in profiles.iter().cloned().enumerate() {
         let id = profile.id.clone();
@@ -123,16 +173,22 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let status = credentials(view)
             .map(|store| store.status(&id))
             .unwrap_or(CredentialStatus::Unreadable);
-        let credential_label = match status {
-            CredentialStatus::Configured => label(locale, "密钥已配置", "Key configured"),
-            CredentialStatus::Missing => label(locale, "密钥缺失", "Key missing"),
-            CredentialStatus::Unreadable => label(locale, "密钥不可读取", "Key unreadable"),
+        let local = profile.protocol == ModelProtocol::OpenAiCompatible
+            && vane_core::llm::openai_compatible::is_loopback_base_url(&profile.base_url);
+        let credential_label = if local && status == CredentialStatus::Missing {
+            label(locale, "local_keyless")
+        } else {
+            match status {
+                CredentialStatus::Configured => label(locale, "models_key_configured"),
+                CredentialStatus::Missing => label(locale, "models_key_missing"),
+                CredentialStatus::Unreadable => label(locale, "models_key_unreadable"),
+            }
         };
         let caption = format!(
             "{} · {} · {}",
             profile.default_model, profile.base_url, credential_label
         );
-        let local = vane_core::llm::openai_compatible::is_loopback_base_url(&profile.base_url);
+
         let weak = cx.weak_entity();
         entries.push(SettingItem::render(move |_, _, _cx| {
             let edit = weak.clone();
@@ -166,29 +222,42 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                             div()
                                 .rounded_full()
                                 .px_2()
-                                .bg(rgb(palette.peach))
-                                .text_color(rgb(palette.peach_ink))
-                                .child(if local {
-                                    label(locale, "DPAPI 加密 · 本机", "DPAPI encrypted · Local")
+                                .bg(rgb(if local { palette.sage } else { palette.peach }))
+                                .text_color(rgb(if local {
+                                    palette.sage_ink
                                 } else {
-                                    label(locale, "DPAPI 加密 · 远程", "DPAPI encrypted · Remote")
+                                    palette.peach_ink
+                                }))
+                                .child(if local {
+                                    label(
+                                        locale,
+                                        if status == CredentialStatus::Missing {
+                                            "local_keyless"
+                                        } else {
+                                            "models_dpapi_encrypted_local"
+                                        },
+                                    )
+                                } else {
+                                    label(locale, "models_dpapi_encrypted_remote")
                                 }),
                         )
                         .child(
                             Button::new(("model-edit", index))
-                                .label(label(locale, "编辑", "Edit"))
+                                .icon(gpui_kit::assets::IconName::Pencil)
+                                .accessibility_label(label(locale, "models_edit"))
+                                .tooltip(label(locale, "models_edit"))
                                 .on_click(move |_, window, cx| {
                                     let profile = profile.clone();
                                     let _ = edit.update(cx, |view, cx| {
                                         cancel_probe(view);
-                                        view.model_timeout_text =
+                                        view.models.model_timeout_text =
                                             profile.timeout_seconds.to_string();
-                                        view.model_temperature_text = profile
+                                        view.models.model_temperature_text = profile
                                             .temperature
                                             .map(|v| v.to_string())
                                             .unwrap_or_default();
-                                        view.model_draft = Some(profile);
-                                        view.model_notice = None;
+                                        view.models.model_draft = Some(profile);
+                                        view.models.model_notice = None;
                                         reset_key_input(view, window, cx);
                                         cx.notify();
                                     });
@@ -196,29 +265,41 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         )
                         .child(
                             Button::new(("model-delete", index))
-                                .label(label(locale, "删除", "Delete"))
+                                .icon(gpui_kit::assets::IconName::Trash)
+                                .accessibility_label(label(locale, "editor_delete"))
+                                .tooltip(label(locale, "editor_delete"))
                                 .on_click(move |_, window, cx| {
                                     let _ = delete.update(cx, |view, cx| {
-                                        if view.model_draft.as_ref().is_some_and(|p| p.id == id) {
+                                        if view
+                                            .models
+                                            .model_draft
+                                            .as_ref()
+                                            .is_some_and(|p| p.id == id)
+                                        {
                                             cancel_probe(view);
                                             reset_key_input(view, window, cx);
                                         }
                                         let result = view
                                             .settings
-                                            .database()
                                             .delete_model_profile(&id)
                                             .map_err(|e| e.to_string())
                                             .and_then(|_| credentials(view)?.clear(&id));
                                         let ok = result.is_ok();
-                                        view.model_notice = Some(match result {
-                                            Ok(()) => label(locale, "已删除", "Deleted").into(),
-                                            Err(error) => error,
+                                        view.models.model_notice = Some(match result {
+                                            Ok(()) => label(locale, "models_deleted"),
+                                            Err(error) => vane_core::i18n::Catalog::global()
+                                                .configuration_error(locale, &error),
                                         });
                                         if ok {
                                             crate::recognition::notify_settings_changed(cx);
                                         }
-                                        if view.model_draft.as_ref().is_some_and(|p| p.id == id) {
-                                            view.model_draft = None;
+                                        if view
+                                            .models
+                                            .model_draft
+                                            .as_ref()
+                                            .is_some_and(|p| p.id == id)
+                                        {
+                                            view.models.model_draft = None;
                                         }
                                         cx.notify();
                                     });
@@ -232,8 +313,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let weak = weak.clone();
         pill(
             "add-model",
-            label(locale, "添加模型", "Add model"),
-            true,
+            label(locale, "models_add_model"),
+            false,
             palette,
             cx,
         )
@@ -244,7 +325,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos();
-                view.model_draft = Some(ModelProfile {
+                view.models.model_draft = Some(ModelProfile {
                     id: format!("model-{nonce}"),
                     name: String::new(),
                     protocol: ModelProtocol::OpenAi,
@@ -253,27 +334,44 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     timeout_seconds: 30,
                     temperature: None,
                 });
-                view.model_timeout_text = "30".into();
-                view.model_temperature_text.clear();
+                view.models.model_timeout_text = "30".into();
+                view.models.model_temperature_text.clear();
                 reset_key_input(view, window, cx);
-                view.model_notice = None;
+                view.models.model_notice = None;
                 cx.notify();
             });
         })
     }));
 
+    entries
+}
+fn translation_groups(
+    view: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Vec<SettingGroup> {
+    let locale = view.locale();
+    let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
     let mut groups = Vec::new();
     let get_alternate = cx.weak_entity();
     let set_alternate = cx.weak_entity();
     let alternate_options = ["zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "ru"]
         .into_iter()
-        .map(|s| (s.into(), s.into()))
+        .map(|s| {
+            (
+                s.into(),
+                vane_core::i18n::Catalog::global()
+                    .language_name(locale, s)
+                    .to_owned()
+                    .into(),
+            )
+        })
         .collect();
     groups.push(
         SettingGroup::new()
-            .title(label(locale, "翻译", "Translation"))
+            .title(label(locale, "models_translation"))
             .item(SettingItem::new(
-                label(locale, "第二常用目标语种", "Alternate target language"),
+                label(locale, "models_alternate_target_language"),
                 SettingField::dropdown(
                     alternate_options,
                     move |cx| {
@@ -292,11 +390,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         let _ = set_alternate.update(cx, |view, cx| {
                             let mut settings = view.settings.current().translation.clone();
                             settings.alternate_target = value.to_string();
-                            view.model_notice = view
-                                .settings
-                                .save_translation(settings)
-                                .err()
-                                .map(|e| e.to_string());
+                            view.models.model_notice =
+                                view.settings.save_translation(settings).err().map(|e| {
+                                    vane_core::i18n::Catalog::global()
+                                        .configuration_error(locale, &e.to_string())
+                                });
                             cx.notify();
                         });
                     },
@@ -306,17 +404,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
     let get_mode = cx.weak_entity();
     let set_mode = cx.weak_entity();
     groups.push(SettingGroup::new().item(SettingItem::new(
-        label(locale, "截图翻译模式", "Screenshot translation mode"),
+        label(locale, "models_screenshot_translation_mode"),
         SettingField::dropdown(
             vec![
                 (
                     "ocr".into(),
-                    label(locale, "OCR 后翻译", "OCR then translate").into(),
+                    label(locale, "models_ocr_then_translate").into(),
                 ),
-                (
-                    "vision".into(),
-                    label(locale, "视觉模型直译", "Vision model").into(),
-                ),
+                ("vision".into(), label(locale, "models_vision_model").into()),
             ],
             move |cx| {
                 get_mode
@@ -338,21 +433,24 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     } else {
                         vane_core::settings::ScreenshotTranslationMode::Ocr
                     };
-                    view.model_notice = view
-                        .settings
-                        .save_translation(settings)
-                        .err()
-                        .map(|e| e.to_string());
+                    view.models.model_notice =
+                        view.settings.save_translation(settings).err().map(|e| {
+                            vane_core::i18n::Catalog::global()
+                                .configuration_error(locale, &e.to_string())
+                        });
                     cx.notify();
                 });
             },
         ),
     )));
     let deepl_status =
-        vane_core::translation::deepl_credentials(view.settings.database().directory())
+        crate::configured_translation::deepl_credentials(view.settings.database().directory())
             .map(|store| store.status("deepl"))
             .unwrap_or(CredentialStatus::Unreadable);
-    let deepl_input = view.deepl_key_input.clone();
+    view.models.deepl_key_input.update(cx, |input, _| {
+        input.set_aria_label(label(locale, "deepl_key"))
+    });
+    let deepl_input = view.models.deepl_key_input.clone();
     let weak_deepl = cx.weak_entity();
     groups.push(
         SettingGroup::new()
@@ -361,83 +459,84 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 let save = weak_deepl.clone();
                 let clear = weak_deepl.clone();
                 let status = match deepl_status {
-                    CredentialStatus::Configured => label(locale, "密钥已配置", "Key configured"),
-                    CredentialStatus::Missing => label(locale, "密钥缺失", "Key missing"),
-                    CredentialStatus::Unreadable => label(locale, "密钥不可读取", "Key unreadable"),
+                    CredentialStatus::Configured => label(locale, "models_key_configured"),
+                    CredentialStatus::Missing => label(locale, "models_key_missing"),
+                    CredentialStatus::Unreadable => label(locale, "models_key_unreadable"),
                 };
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(status)
+                    .child(deepl_input.clone())
                     .child(
-                        gpui_kit::component::input::Input::new(&deepl_input)
-                            .aria_label("DeepL API key"),
-                    )
-                    .child(
-                        pill(
+                        crate::shell::icon_pill(
                             "save-deepl",
-                            label(locale, "保存", "Save"),
-                            true,
+                            gpui_kit::assets::IconName::Save,
+                            label(locale, "save"),
                             palette,
                             cx,
                         )
                         .on_click(move |_, window, cx| {
                             let _ = save.update(cx, |view, cx| {
-                                let secret = zeroize::Zeroizing::new(
-                                    view.deepl_key_input.read(cx).value().to_string(),
-                                );
-                                let result = vane_core::translation::deepl_credentials(
+                                let mut secret = zeroize::Zeroizing::new(String::new());
+                                secret.push_str(view.models.deepl_key_input.read(cx).value());
+                                let result = crate::configured_translation::deepl_credentials(
                                     view.settings.database().directory(),
                                 )
                                 .and_then(|store| store.write("deepl", secret.as_bytes()));
-                                view.model_notice = Some(match result {
-                                    Ok(()) => label(locale, "密钥已保存", "Key saved").into(),
-                                    Err(error) => error,
+                                view.models.model_notice = Some(match result {
+                                    Ok(()) => label(locale, "models_key_saved"),
+                                    Err(error) => vane_core::i18n::Catalog::global()
+                                        .configuration_error(locale, &error),
                                 });
-                                view.deepl_key_input
-                                    .update(cx, |v, cx| v.set_value("", window, cx));
+                                view.models
+                                    .deepl_key_input
+                                    .update(cx, |v, cx| v.clear(window, cx));
                                 cx.notify();
                             });
                         }),
                     )
                     .child(
-                        pill(
-                            "clear-deepl",
-                            label(locale, "清除", "Clear"),
-                            false,
-                            palette,
-                            cx,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let _ = clear.update(cx, |view, cx| {
-                                let result = vane_core::translation::deepl_credentials(
-                                    view.settings.database().directory(),
-                                )
-                                .and_then(|store| store.clear("deepl"));
-                                view.model_notice = Some(match result {
-                                    Ok(()) => label(locale, "密钥已清除", "Key cleared").into(),
-                                    Err(error) => error,
+                        pill("clear-deepl", label(locale, "clear"), false, palette, cx).on_click(
+                            move |_, window, cx| {
+                                let _ = clear.update(cx, |view, cx| {
+                                    view.models
+                                        .deepl_key_input
+                                        .update(cx, |input, cx| input.clear(window, cx));
+                                    let result = crate::configured_translation::deepl_credentials(
+                                        view.settings.database().directory(),
+                                    )
+                                    .and_then(|store| store.clear("deepl"));
+                                    view.models.model_notice = Some(match result {
+                                        Ok(()) => label(locale, "models_key_cleared"),
+                                        Err(error) => vane_core::i18n::Catalog::global()
+                                            .configuration_error(locale, &error),
+                                    });
+                                    cx.notify();
                                 });
-                                cx.notify();
-                            });
-                        }),
+                            },
+                        ),
                     )
             })]),
     );
+    groups
+}
+fn routing_group(
+    view: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+    profiles: &[ModelProfile],
+) -> SettingGroup {
+    let locale = view.locale();
+    let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
     let mut routes = Vec::new();
-    for (slot, zh, en, index) in [
-        (TaskSlot::Translation, "文本翻译", "Text translation", 0),
-        (
-            TaskSlot::Recognition,
-            "视觉内容识别",
-            "Visual recognition",
-            1,
-        ),
+    for (slot, title_key, index) in [
+        (TaskSlot::Translation, "models_text_translation", 0),
+        (TaskSlot::Recognition, "models_visual_recognition", 1),
         (
             TaskSlot::Question,
-            "图片问答与自定义提示词",
-            "Image questions and custom prompts",
+            "models_image_questions_and_custom_prompts",
             2,
         ),
     ] {
@@ -446,14 +545,9 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             label(
                 locale,
                 if index == 2 {
-                    "跟随识别"
+                    "models_follow_recognition"
                 } else {
-                    "未配置"
-                },
-                if index == 2 {
-                    "Follow recognition"
-                } else {
-                    "Not configured"
+                    "models_not_configured"
                 },
             )
             .into(),
@@ -463,50 +557,84 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .iter()
                 .map(|p| (p.id.clone().into(), p.name.clone().into())),
         );
+        if slot == TaskSlot::Translation {
+            options = [
+                ("@Google", "Google"),
+                ("@Microsoft", "Microsoft"),
+                ("@DeepLFree", "DeepL Free"),
+                ("@DeepLPro", "DeepL Pro"),
+            ]
+            .into_iter()
+            .map(|(key, name)| {
+                (
+                    key.into(),
+                    match name {
+                        "DeepL Free" => label(locale, "provider_deepl_free"),
+                        "DeepL Pro" => label(locale, "provider_deepl_pro"),
+                        _ => name.into(),
+                    }
+                    .into(),
+                )
+            })
+            .chain(options.into_iter().skip(1))
+            .collect();
+        }
         let get = cx.weak_entity();
         let set = cx.weak_entity();
         routes.push(
             SettingItem::new(
-                label(locale, zh, en),
+                label(locale, title_key),
                 SettingField::dropdown(
                     options,
                     move |cx| {
                         get.read_with(cx, |view, _| {
-                            let routes =
-                                view.settings.database().model_routes().unwrap_or_default();
-                            let route = match slot {
-                                TaskSlot::Translation => routes.translation,
-                                TaskSlot::Recognition => routes.recognition,
-                                TaskSlot::Question => routes.question,
-                            };
+                            if slot == TaskSlot::Translation {
+                                use vane_core::settings::TranslationChannel;
+                                let channel = view.settings.current().translation.channel;
+                                if channel != TranslationChannel::Model {
+                                    return format!("@{channel:?}").into();
+                                }
+                            }
+                            let routes = view.settings.model_routes().unwrap_or_default();
+                            let route = routes.route(slot).cloned();
                             route.map(|r| r.profile_id).unwrap_or_default().into()
                         })
                         .unwrap_or_else(|_| "".into())
                     },
                     move |value: gpui::SharedString, cx| {
-                        let _ =
-                            set.update(cx, |view, cx| {
-                                let result = view.settings.database().model_routes().and_then(
-                                    |mut routes| {
-                                        let target = match slot {
-                                            TaskSlot::Translation => &mut routes.translation,
-                                            TaskSlot::Recognition => &mut routes.recognition,
-                                            TaskSlot::Question => &mut routes.question,
-                                        };
-                                        *target = if value.is_empty() {
-                                            None
-                                        } else {
-                                            Some(ModelRoute {
-                                                profile_id: value.to_string(),
-                                                model_override: None,
-                                            })
-                                        };
-                                        view.settings.database().save_model_routes(&routes)
-                                    },
-                                );
-                                view.model_notice = result.err().map(|e| e.to_string());
-                                cx.notify();
+                        let _ = set.update(cx, |view, cx| {
+                            let result = view.settings.model_routes().and_then(|mut routes| {
+                                if slot == TaskSlot::Translation {
+                                    use vane_core::settings::TranslationChannel;
+                                    let channel = match value.as_ref() {
+                                        "@Google" => TranslationChannel::Google,
+                                        "@Microsoft" => TranslationChannel::Microsoft,
+                                        "@DeepLFree" => TranslationChannel::DeepLFree,
+                                        "@DeepLPro" => TranslationChannel::DeepLPro,
+                                        _ => TranslationChannel::Model,
+                                    };
+                                    return view.settings.select_translation_route(
+                                        channel,
+                                        (!value.starts_with('@')).then_some(value.as_ref()),
+                                    );
+                                }
+                                let target = routes.route_mut(slot);
+                                *target = if value.is_empty() {
+                                    None
+                                } else {
+                                    Some(ModelRoute {
+                                        profile_id: value.to_string(),
+                                        model_override: None,
+                                    })
+                                };
+                                view.settings.save_model_routes(&routes)
                             });
+                            view.models.model_notice = result.err().map(|e| {
+                                vane_core::i18n::Catalog::global()
+                                    .configuration_error(locale, &e.to_string())
+                            });
+                            cx.notify();
+                        });
                     },
                 ),
             )
@@ -516,17 +644,12 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let set = cx.weak_entity();
         routes.push(
             SettingItem::new(
-                label(locale, "模型覆盖（可留空）", "Model override (optional)"),
+                label(locale, "models_model_override_optional"),
                 SettingField::input(
                     move |cx| {
                         get.read_with(cx, |view, _| {
-                            let routes =
-                                view.settings.database().model_routes().unwrap_or_default();
-                            let route = match slot {
-                                TaskSlot::Translation => routes.translation,
-                                TaskSlot::Recognition => routes.recognition,
-                                TaskSlot::Question => routes.question,
-                            };
+                            let routes = view.settings.model_routes().unwrap_or_default();
+                            let route = routes.route(slot).cloned();
                             route
                                 .and_then(|r| r.model_override)
                                 .unwrap_or_default()
@@ -535,96 +658,96 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         .unwrap_or_else(|_| "".into())
                     },
                     move |value: gpui::SharedString, cx| {
-                        let _ =
-                            set.update(cx, |view, cx| {
-                                let result = view.settings.database().model_routes().and_then(
-                                    |mut routes| {
-                                        let target = match slot {
-                                            TaskSlot::Translation => &mut routes.translation,
-                                            TaskSlot::Recognition => &mut routes.recognition,
-                                            TaskSlot::Question => &mut routes.question,
-                                        };
-                                        if let Some(route) = target {
-                                            route.model_override = if value.trim().is_empty() {
-                                                None
-                                            } else {
-                                                Some(value.to_string())
-                                            };
-                                        }
-                                        view.settings.database().save_model_routes(&routes)
-                                    },
-                                );
-                                view.model_notice = result.err().map(|e| e.to_string());
-                                cx.notify();
+                        let _ = set.update(cx, |view, cx| {
+                            let result = view.settings.model_routes().and_then(|mut routes| {
+                                let target = routes.route_mut(slot);
+                                if let Some(route) = target {
+                                    route.model_override = if value.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(value.to_string())
+                                    };
+                                }
+                                view.settings.save_model_routes(&routes)
                             });
+                            view.models.model_notice = result.err().map(|e| {
+                                vane_core::i18n::Catalog::global()
+                                    .configuration_error(locale, &e.to_string())
+                            });
+                            cx.notify();
+                        });
                     },
                 ),
             )
             .id(format!("model-override-{index}")),
         );
     }
-    groups.push(
-        SettingGroup::new()
-            .title(label(locale, "任务路由", "Task routing"))
-            .bg(rgb(palette.surface))
-            .rounded_xl()
-            .p_4()
-            .items(routes),
-    );
-    groups.push(
-        SettingGroup::new()
-            .title(label(locale, "模型档案", "Model profiles"))
-            .bg(rgb(palette.surface))
-            .rounded_xl()
-            .p_4()
-            .items(entries),
-    );
-    if view.model_draft.is_some() {
+    SettingGroup::new()
+        .title(label(locale, "models_task_routing"))
+        .bg(rgb(palette.surface))
+        .rounded_xl()
+        .p_4()
+        .items(routes)
+}
+fn draft_groups(
+    view: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Vec<SettingGroup> {
+    let locale = view.locale();
+    let palette = vane_core::theme::Palette::for_appearance(view.appearance(window));
+    let mut groups = Vec::new();
+    if view.models.model_draft.is_some() {
         let mut fields = Vec::new();
-        let local = view.model_draft.as_ref().is_some_and(|profile| {
+        let local = view.models.model_draft.as_ref().is_some_and(|profile| {
             vane_core::llm::openai_compatible::is_loopback_base_url(&profile.base_url)
         });
         fields.push(SettingItem::render(move |_, _, _| {
             div().child(
                 div()
-                    .bg(rgb(palette.peach))
-                    .text_color(rgb(palette.peach_ink))
-                    .rounded_md()
+                    .bg(rgb(if local { palette.sage } else { palette.peach }))
+                    .text_color(rgb(if local {
+                        palette.sage_ink
+                    } else {
+                        palette.peach_ink
+                    }))
+                    .rounded_full()
                     .px_2()
                     .child(if local {
-                        label(locale, "DPAPI 加密 · 本机", "DPAPI encrypted · Local")
+                        label(locale, "models_dpapi_encrypted_local")
                     } else {
-                        label(locale, "DPAPI 加密 · 远程", "DPAPI encrypted · Remote")
+                        label(locale, "models_dpapi_encrypted_remote")
                     }),
             )
         }));
-        for (field, zh, en) in [
-            ("name", "名称", "Name"),
-            ("base", "服务地址", "Base URL"),
-            ("model", "默认模型", "Default model"),
-            ("timeout", "超时秒数", "Timeout in seconds"),
-            (
-                "temperature",
-                "Temperature（可留空）",
-                "Temperature (optional)",
-            ),
+        for (field, title_key) in [
+            (ProfileField::Name, "recognition_prompt_name"),
+            (ProfileField::Endpoint, "models_base_url"),
+            (ProfileField::Model, "default_model"),
+            (ProfileField::Timeout, "models_timeout_in_seconds"),
+            (ProfileField::Temperature, "models_temperature_optional"),
         ] {
             let get = cx.weak_entity();
             let set = cx.weak_entity();
             fields.push(
                 SettingItem::new(
-                    label(locale, zh, en),
+                    label(locale, title_key),
                     SettingField::input(
                         move |cx| {
                             get.read_with(cx, |view, _| {
-                                view.model_draft
+                                view.models
+                                    .model_draft
                                     .as_ref()
                                     .map(|p| match field {
-                                        "name" => p.name.clone(),
-                                        "base" => p.base_url.clone(),
-                                        "model" => p.default_model.clone(),
-                                        "timeout" => view.model_timeout_text.clone(),
-                                        _ => view.model_temperature_text.clone(),
+                                        ProfileField::Name => p.name.clone(),
+                                        ProfileField::Endpoint => p.base_url.clone(),
+                                        ProfileField::Model => p.default_model.clone(),
+                                        ProfileField::Timeout => {
+                                            view.models.model_timeout_text.clone()
+                                        }
+                                        ProfileField::Temperature => {
+                                            view.models.model_temperature_text.clone()
+                                        }
                                     })
                                     .unwrap_or_default()
                                     .into()
@@ -634,14 +757,18 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         move |value: gpui::SharedString, cx| {
                             let _ = set.update(cx, |view, cx| {
                                 cancel_probe(view);
-                                view.model_notice = None;
-                                if let Some(p) = &mut view.model_draft {
+                                view.models.model_notice = None;
+                                if let Some(p) = &mut view.models.model_draft {
                                     match field {
-                                        "name" => p.name = value.to_string(),
-                                        "base" => p.base_url = value.to_string(),
-                                        "model" => p.default_model = value.to_string(),
-                                        "timeout" => view.model_timeout_text = value.to_string(),
-                                        _ => view.model_temperature_text = value.to_string(),
+                                        ProfileField::Name => p.name = value.to_string(),
+                                        ProfileField::Endpoint => p.base_url = value.to_string(),
+                                        ProfileField::Model => p.default_model = value.to_string(),
+                                        ProfileField::Timeout => {
+                                            view.models.model_timeout_text = value.to_string()
+                                        }
+                                        ProfileField::Temperature => {
+                                            view.models.model_temperature_text = value.to_string()
+                                        }
                                     }
                                 }
                                 cx.notify();
@@ -649,14 +776,14 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         },
                     ),
                 )
-                .id(format!("model-field-{field}")),
+                .id(format!("model-field-{}", field.key())),
             );
         }
         let get = cx.weak_entity();
         let set = cx.weak_entity();
         fields.push(
             SettingItem::new(
-                label(locale, "协议", "Protocol"),
+                label(locale, "models_protocol"),
                 SettingField::dropdown(
                     vec![
                         ("openai".into(), "OpenAI".into()),
@@ -664,12 +791,12 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         ("gemini".into(), "Gemini".into()),
                         (
                             "compatible".into(),
-                            label(locale, "OpenAI 兼容", "OpenAI compatible").into(),
+                            label(locale, "models_openai_compatible").into(),
                         ),
                     ],
                     move |cx| {
                         get.read_with(cx, |view, _| {
-                            match view.model_draft.as_ref().map(|p| &p.protocol) {
+                            match view.models.model_draft.as_ref().map(|p| &p.protocol) {
                                 Some(ModelProtocol::Anthropic) => "anthropic",
                                 Some(ModelProtocol::Gemini) => "gemini",
                                 Some(ModelProtocol::OpenAiCompatible) => "compatible",
@@ -682,8 +809,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                     move |value: gpui::SharedString, cx| {
                         let _ = set.update(cx, |view, cx| {
                             cancel_probe(view);
-                            view.model_notice = None;
-                            if let Some(p) = &mut view.model_draft {
+                            view.models.model_notice = None;
+                            if let Some(p) = &mut view.models.model_draft {
                                 let protocol = match value.as_str() {
                                     "anthropic" => ModelProtocol::Anthropic,
                                     "gemini" => ModelProtocol::Gemini,
@@ -699,10 +826,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
             )
             .id("model-protocol"),
         );
-        let key_label = label(locale, "API 密钥", "API key");
-        view.model_key_input
+        let key_label = label(locale, "models_api_key");
+        view.models
+            .model_key_input
             .update(cx, |input, _| input.set_aria_label(key_label));
-        let key_input = view.model_key_input.clone();
+        let key_input = view.models.model_key_input.clone();
         let weak = cx.weak_entity();
         fields.push(SettingItem::render(move |_, _, cx| {
             let weak = weak.clone();
@@ -715,7 +843,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .child(
                     pill(
                         "save-model-key",
-                        label(locale, "更新密钥", "Update key"),
+                        label(locale, "models_update_key"),
                         false,
                         palette,
                         cx,
@@ -724,23 +852,23 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         let _ = weak.update(cx, |view, cx| {
                             cancel_probe(view);
                             let result = view
-                                .model_draft
+                                .models.model_draft
                                 .as_ref()
-                                .ok_or_else(|| "No profile".to_string())
+                                .ok_or_else(|| label(locale, "models_no_profile"))
                                 .and_then(|p| {
-                                    let saved = view.settings.database().model_profiles().map_err(|e| e.to_string())?
+                                    let saved = view.settings.model_profiles().map_err(|e| e.to_string())?
                                         .into_iter().find(|saved| saved.id == p.id);
                                     if !saved.as_ref().is_some_and(|saved| saved.protocol == p.protocol) {
-                                        return Err(label(locale, "请先保存当前协议的档案", "Save the profile with this protocol before updating its key").into());
+                                        return Err(label(locale, "models_save_the_profile_with_this_protocol_before_updating_its_key"));
                                     }
                                     credentials(view)?.write(
                                         &p.id,
-                                        view.model_key_input.read(cx).value().as_bytes(),
+                                        view.models.model_key_input.read(cx).value().as_bytes(),
                                     )
                                 });
                             reset_key_input(view, window, cx);
-                            view.model_notice = Some(result.err().unwrap_or_else(|| {
-                                label(locale, "密钥已更新", "Key updated").into()
+                            view.models.model_notice = Some(result.err().map(|e| vane_core::i18n::Catalog::global().configuration_error(locale, &e)).unwrap_or_else(|| {
+                                label(locale, "models_key_updated")
                             }));
                             cx.notify();
                         });
@@ -757,7 +885,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .child(
                     pill(
                         "save-model",
-                        label(locale, "保存档案", "Save profile"),
+                        label(locale, "models_save_profile"),
                         true,
                         palette,
                         cx,
@@ -766,12 +894,12 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         let _ = save.update(cx, |view, cx| {
                             let result = (|| {
                                 let mut profile = view
+                                    .models
                                     .model_draft
                                     .clone()
-                                    .ok_or_else(|| "No profile".to_string())?;
+                                    .ok_or_else(|| label(locale, "models_no_profile"))?;
                                 let saved = view
                                     .settings
-                                    .database()
                                     .model_profiles()
                                     .map_err(|e| e.to_string())?
                                     .into_iter()
@@ -784,36 +912,38 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                 {
                                     return Err(label(
                                         locale,
-                                        "更换协议前请先清除旧密钥",
-                                        "Clear the old key before changing protocol",
-                                    )
-                                    .into());
+                                        "models_clear_the_old_key_before_changing_protocol",
+                                    ));
                                 }
                                 profile.timeout_seconds = view
+                                    .models
                                     .model_timeout_text
                                     .parse()
-                                    .map_err(|_| "Invalid timeout".to_string())?;
+                                    .map_err(|_| label(locale, "models_invalid_timeout"))?;
                                 profile.temperature =
-                                    if view.model_temperature_text.trim().is_empty() {
+                                    if view.models.model_temperature_text.trim().is_empty() {
                                         None
                                     } else {
-                                        Some(
-                                            view.model_temperature_text
-                                                .parse()
-                                                .map_err(|_| "Invalid temperature".to_string())?,
-                                        )
+                                        Some(view.models.model_temperature_text.parse().map_err(
+                                            |_| label(locale, "models_invalid_temperature"),
+                                        )?)
                                     };
                                 view.settings
-                                    .database()
                                     .save_model_profile(&profile)
                                     .map_err(|e| e.to_string())?;
-                                view.model_draft = Some(profile);
+                                view.models.model_draft = Some(profile);
                                 Ok::<(), String>(())
                             })();
                             let ok = result.is_ok();
-                            view.model_notice = Some(result.err().unwrap_or_else(|| {
-                                label(locale, "档案已保存", "Profile saved").into()
-                            }));
+                            view.models.model_notice = Some(
+                                result
+                                    .err()
+                                    .map(|e| {
+                                        vane_core::i18n::Catalog::global()
+                                            .configuration_error(locale, &e)
+                                    })
+                                    .unwrap_or_else(|| label(locale, "models_profile_saved")),
+                            );
                             if ok {
                                 crate::recognition::notify_settings_changed(cx);
                             }
@@ -824,7 +954,7 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                 .child(
                     pill(
                         "clear-model-key",
-                        label(locale, "清除密钥", "Clear key"),
+                        label(locale, "models_clear_key"),
                         false,
                         palette,
                         cx,
@@ -834,13 +964,16 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                             cancel_probe(view);
                             reset_key_input(view, window, cx);
                             let result = view
+                                .models
                                 .model_draft
                                 .as_ref()
-                                .ok_or_else(|| "No profile".to_string())
+                                .ok_or_else(|| label(locale, "models_no_profile"))
                                 .and_then(|p| credentials(view)?.clear(&p.id));
-                            view.model_notice = Some(result.err().unwrap_or_else(|| {
-                                label(locale, "密钥已清除", "Key cleared").into()
-                            }));
+                            view.models.model_notice = Some(
+                                result
+                                    .err()
+                                    .unwrap_or_else(|| label(locale, "models_key_cleared")),
+                            );
                             cx.notify();
                         });
                     }),
@@ -849,37 +982,36 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         let weak = cx.weak_entity();
         fields.push(SettingItem::render(move |_, _, cx| {
             let mut row = div().flex().gap_2();
-            for (vision, id, zh, en) in [
-                (false, "model-test-text", "文本连通性测试", "Test text"),
-                (true, "model-test-vision", "视觉能力测试", "Test vision"),
+            for (vision, id, title_key) in [
+                (false, "model-test-text", "models_test_text"),
+                (true, "model-test-vision", "models_test_vision"),
             ] {
                 let weak = weak.clone();
                 row = row.child(
-                    pill(id, label(locale, zh, en), false, palette, cx).on_click(
+                    pill(id, label(locale, title_key), false, palette, cx).on_click(
                         move |_, _, cx| {
                             let _ = weak.update(cx, |view, cx| {
                                 cancel_probe(view);
-                                view.model_notice = None;
-                                let generation = view.model_probe_generation;
-                                let resolved = (|| {
-                                    let draft = view.model_draft.as_ref().ok_or("No profile")?;
-                                    let saved = view.settings.database().model_profiles().map_err(|_| "Profile unavailable")?
-                                        .into_iter().find(|p| p.id == draft.id).ok_or(label(locale, "请先保存档案", "Save the profile before testing"))?;
-                                    let timeout = view.model_timeout_text.parse::<u64>().ok();
-                                    let temperature = if view.model_temperature_text.trim().is_empty() { Some(None) } else { view.model_temperature_text.parse::<f32>().ok().map(Some) };
-                                    if &saved != draft || timeout != Some(saved.timeout_seconds) || temperature != Some(saved.temperature) || !view.model_key_input.read(cx).value().is_empty() {
-                                        return Err(label(locale, "请先保存档案并更新或清除输入的密钥", "Save the profile and update or clear the entered key before testing"));
+                                view.models.model_notice = None;
+                                let generation = view.models.model_probe_generation;
+                                let resolved = (|| -> anyhow::Result<_> {
+                                    let draft = view.models.model_draft.as_ref().ok_or(vane_core::llm::LlmError::Unconfigured)?;
+                                    let saved = view.settings.model_profiles()?
+                                        .into_iter().find(|p| p.id == draft.id).ok_or_else(|| anyhow::anyhow!(label(locale, "models_save_the_profile_before_testing")))?;
+                                    let timeout = view.models.model_timeout_text.parse::<u64>().ok();
+                                    let temperature = if view.models.model_temperature_text.trim().is_empty() { Some(None) } else { view.models.model_temperature_text.parse::<f32>().ok().map(Some) };
+                                    if &saved != draft || timeout != Some(saved.timeout_seconds) || temperature != Some(saved.temperature) || !view.models.model_key_input.read(cx).value().is_empty() {
+                                        anyhow::bail!(label(locale, "models_save_the_profile_and_update_or_clear_the_entered_key_before_testing"));
                                     }
                                     let store =
-                                        credentials(view).map_err(|_| "Credentials unavailable")?;
-                                    ModelService::new(view.settings.database(), &store)
-                                        .resolve_profile(&draft.id, None)
-                                        .map_err(|_| "Profile or credential unavailable")
+                                        credentials(view).map_err(|_| vane_core::llm::LlmError::CredentialUnreadable)?;
+                                    Ok(ModelService::new(view.settings.database(), &store)
+                                        .resolve_profile(&draft.id, None)?)
                                 })();
                                 match resolved {
                                     Ok(resolved) => {
                                         let cancel = tokio_util::sync::CancellationToken::new();
-                                        view.model_probe_cancel = Some(cancel.clone());
+                                        view.models.model_probe_cancel = Some(cancel.clone());
                                         let rx = view.background.dispatch(async move {
                                             probe::run(
                                                 &*resolved.provider,
@@ -898,7 +1030,9 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                                             cx,
                                         );
                                     }
-                                    Err(error) => view.model_notice = Some(error.into()),
+                                    Err(error) => view.models.model_notice = Some(if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
+                                        crate::translation::friendly_error(error.code(), locale)
+                                    } else { error.to_string() }),
                                 }
                                 cx.notify();
                             });
@@ -910,22 +1044,28 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         }));
         groups.push(
             SettingGroup::new()
-                .title(label(locale, "编辑模型", "Edit model"))
+                .title(label(locale, "models_edit_model"))
                 .items(fields),
         );
     }
     if let Some(notice) = view
+        .models
         .model_notice
         .clone()
-        .or_else(|| view.model_probe_notice.clone())
+        .or_else(|| view.models.model_probe_notice.clone())
     {
         groups.push(
             SettingGroup::new().item(SettingItem::render(move |_, _, _| {
-                div().child(notice.clone())
+                div()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(rgb(palette.ice))
+                    .text_color(rgb(palette.ink))
+                    .child(format!("ⓘ {notice}"))
             })),
         );
     }
-    SettingPage::new(label(locale, "模型与服务", "Models and services")).groups(groups)
+    groups
 }
 
 #[cfg(test)]
@@ -1005,12 +1145,7 @@ mod tests {
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].name, "Test profile");
         assert_eq!(profiles[0].default_model, "vision-model");
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.label() == Some("API key"))
-                .expect("masked key input")
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("fixture-key");
         cx.run_until_parked();
@@ -1022,7 +1157,14 @@ mod tests {
         });
         cx.simulate_click(update.bounds().center(), Modifiers::default());
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .models
+                .model_key_input
+                .read(cx)
+                .value()
+                .is_empty()
+        }));
         let store = WindowsCredentials::new(root.path()).unwrap();
         assert_eq!(store.status(&profiles[0].id), CredentialStatus::Configured);
         assert!(
@@ -1034,7 +1176,10 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
-                change_protocol(view.model_draft.as_mut().unwrap(), ModelProtocol::Anthropic);
+                change_protocol(
+                    view.models.model_draft.as_mut().unwrap(),
+                    ModelProtocol::Anthropic,
+                );
                 cx.notify();
             })
         });
@@ -1049,6 +1194,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_, cx| {
             view.read(cx)
+                .models
                 .model_notice
                 .as_deref()
                 .unwrap()
@@ -1093,55 +1239,58 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_, cx| {
             view.read(cx)
+                .models
                 .model_notice
                 .as_deref()
                 .unwrap()
                 .contains("Save the profile")
         }));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_none()));
 
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.label() == Some("API key"))
-                .unwrap()
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         let pending = tokio_util::sync::CancellationToken::new();
         let generation = cx.update(|_, cx| {
             view.update(cx, |view, _| {
-                view.model_probe_cancel = Some(pending.clone());
-                view.model_notice = None;
-                view.model_probe_notice = Some("Testing…".into());
-                view.model_probe_generation
+                view.models.model_probe_cancel = Some(pending.clone());
+                view.models.model_notice = None;
+                view.models.model_probe_notice = Some("Testing…".into());
+                view.models.model_probe_generation
             })
         });
         cx.simulate_input("unsaved-secret");
         cx.run_until_parked();
         assert!(pending.is_cancelled());
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > generation));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_generation > generation));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
         cx.update(|_, cx| {
             view.update(cx, |view, _| {
-                view.model_notice = Some("Profile saved".into())
+                view.models.model_notice = Some("Profile saved".into())
             })
         });
         cx.simulate_input("x");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_notice.clone())
+            cx.update(|_, cx| view.read(cx).models.model_notice.clone())
                 .as_deref(),
             Some("Profile saved")
         );
-        cx.update(|_, cx| view.update(cx, |view, _| view.model_probe_notice = Some("OK".into())));
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.models.model_probe_notice = Some("OK".into())
+            })
+        });
         cx.simulate_input("x");
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
         let token = tokio_util::sync::CancellationToken::new();
         let retained = cx.update(|_, cx| {
             view.update(cx, |view, _| {
-                view.model_probe_cancel = Some(token.clone());
-                (view.model_probe_generation, view.model_key_input.clone())
+                view.models.model_probe_cancel = Some(token.clone());
+                (
+                    view.models.model_probe_generation,
+                    view.models.model_key_input.clone(),
+                )
             })
         });
         let add = cx.update(|window, _| {
@@ -1153,7 +1302,7 @@ mod tests {
         cx.simulate_click(add.bounds().center(), Modifiers::default());
         cx.run_until_parked();
         assert!(token.is_cancelled());
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > retained.0));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_generation > retained.0));
         assert!(cx.update(|_, cx| retained.1.read(cx).value().is_empty()));
         let edit = cx.update(|window, _| {
             gpui_kit::base::test_support::snapshots(window)
@@ -1164,12 +1313,7 @@ mod tests {
         cx.simulate_click(edit.bounds().center(), Modifiers::default());
         cx.run_until_parked();
 
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.label() == Some("API key"))
-                .unwrap()
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("unsaved-secret");
         cx.run_until_parked();
@@ -1183,18 +1327,22 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_, cx| {
             view.read(cx)
+                .models
                 .model_notice
                 .as_deref()
                 .unwrap()
                 .contains("update or clear")
         }));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_none()));
 
         let token = tokio_util::sync::CancellationToken::new();
         let retained = cx.update(|_, cx| {
             view.update(cx, |view, _| {
-                view.model_probe_cancel = Some(token.clone());
-                (view.model_probe_generation, view.model_key_input.clone())
+                view.models.model_probe_cancel = Some(token.clone());
+                (
+                    view.models.model_probe_generation,
+                    view.models.model_key_input.clone(),
+                )
             })
         });
         let delete = cx.update(|window, _| {
@@ -1206,9 +1354,9 @@ mod tests {
         cx.simulate_click(delete.bounds().center(), Modifiers::default());
         cx.run_until_parked();
         assert!(token.is_cancelled());
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > retained.0));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_generation > retained.0));
         assert!(cx.update(|_, cx| retained.1.read(cx).value().is_empty()));
-        assert!(cx.update(|_, cx| view.read(cx).model_draft.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_draft.is_none()));
     }
 
     fn test_shell(
@@ -1250,6 +1398,80 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn find_model_api_key_input(
+        cx: &mut gpui::VisualTestContext,
+    ) -> gpui_kit::base::test_support::ElementSnapshot {
+        let mut matches: Vec<_> = cx.update(|window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|element| {
+                    element.role() == Some(gpui::Role::PasswordInput)
+                        && element.label() == Some("API key")
+                })
+                .collect()
+        });
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected exactly one model API key PasswordInput, found: {:?}",
+            matches
+                .iter()
+                .map(|element| (element.label(), element.path()))
+                .collect::<Vec<_>>()
+        );
+        matches.pop().unwrap()
+    }
+
+    #[gpui::test]
+    fn review_deepl_secret_clears_on_page_exit_hide_and_clear(cx: &mut gpui::TestAppContext) {
+        let (_root, view, cx) = test_shell(cx);
+        for action in ["Capture", "hide", "Clear"] {
+            open_models_page(cx);
+            let key = cx.update(|window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|element| {
+                        element.role() == Some(gpui::Role::PasswordInput)
+                            && element.label() == Some("DeepL API key")
+                    })
+                    .expect("DeepL key")
+            });
+            cx.simulate_click(key.bounds().center(), Modifiers::default());
+            cx.simulate_input("unsaved-deepl-fixture");
+            cx.run_until_parked();
+            assert!(!cx.update(|_, cx| {
+                view.read(cx)
+                    .models
+                    .deepl_key_input
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            }));
+            if action == "hide" {
+                assert!(!cx.simulate_close());
+            } else {
+                let target = cx.update(|window, _| {
+                    gpui_kit::base::test_support::snapshots(window)
+                        .into_iter()
+                        .find(|element| element.label() == Some(action))
+                        .expect("lifecycle action")
+                });
+                cx.simulate_click(target.bounds().center(), Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(
+                cx.update(|_, cx| view
+                    .read(cx)
+                    .models
+                    .deepl_key_input
+                    .read(cx)
+                    .value()
+                    .is_empty()),
+                "DeepL plaintext survived {action}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn secret_key_input_clears_on_page_exit_and_window_hide(cx: &mut gpui::TestAppContext) {
         let (_root, view, cx) = test_shell(cx);
@@ -1263,21 +1485,30 @@ mod tests {
         cx.simulate_click(add.bounds().center(), Modifiers::default());
         cx.run_until_parked();
 
-        let key = cx.update(|window, _| {
+        let key = find_model_api_key_input(cx);
+        assert_eq!(key.label(), Some("API key"));
+        // Both masked inputs coexist on the Models page, so selectors must disambiguate by label.
+        let deepl_count = cx.update(|window, _| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
-                .find(|element| {
+                .filter(|element| {
                     element.role() == Some(gpui::Role::PasswordInput)
-                        && element.label() == Some("API key")
+                        && element.label() == Some("DeepL API key")
                 })
-                .expect("password input")
+                .count()
         });
-        assert_eq!(key.label(), Some("API key"));
+        assert_eq!(deepl_count, 1);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("secret-before-page-exit");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().to_string()),
+            cx.update(|_, cx| view
+                .read(cx)
+                .models
+                .model_key_input
+                .read(cx)
+                .value()
+                .to_string()),
             "secret-before-page-exit"
         );
 
@@ -1290,27 +1521,42 @@ mod tests {
         });
         cx.simulate_click(capture.bounds().center(), Modifiers::default());
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .models
+                .model_key_input
+                .read(cx)
+                .value()
+                .is_empty()
+        }));
 
         // Re-enter Models page, enter a secret, and verify window close/hide clears it.
         open_models_page(cx);
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
-                .expect("password input")
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("secret-before-hide");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().to_string()),
+            cx.update(|_, cx| view
+                .read(cx)
+                .models
+                .model_key_input
+                .read(cx)
+                .value()
+                .to_string()),
             "secret-before-hide"
         );
         // Simulate window close (which hides to tray instead of quitting).
         assert!(!cx.simulate_close());
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_key_input.read(cx).value().is_empty()));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .models
+                .model_key_input
+                .read(cx)
+                .value()
+                .is_empty()
+        }));
     }
 
     #[gpui::test]
@@ -1342,28 +1588,23 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 cancel_probe(view);
-                view.model_notice = Some("Profile saved".into());
-                view.model_probe_cancel = Some(token1.clone());
-                let generation = view.model_probe_generation;
+                view.models.model_notice = Some("Profile saved".into());
+                view.models.model_probe_cancel = Some(token1.clone());
+                let generation = view.models.model_probe_generation;
                 spawn_probe_completion(view, rx1, false, Locale::English, generation, cx);
             });
         });
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
-                .expect("password input")
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("new-secret");
         cx.run_until_parked();
         assert!(token1.is_cancelled());
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
         tx1.try_send(ok()).unwrap();
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_notice.clone())
+            cx.update(|_, cx| view.read(cx).models.model_notice.clone())
                 .as_deref(),
             Some("Profile saved")
         );
@@ -1374,8 +1615,8 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 cancel_probe(view);
-                view.model_probe_cancel = Some(token2.clone());
-                let generation = view.model_probe_generation;
+                view.models.model_probe_cancel = Some(token2.clone());
+                let generation = view.models.model_probe_generation;
                 spawn_probe_completion(view, rx2, false, Locale::English, generation, cx);
             });
         });
@@ -1390,7 +1631,7 @@ mod tests {
         assert!(token2.is_cancelled());
         tx2.try_send(ok()).unwrap();
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
 
         // 3. Late Ok response from an older probe must not overwrite a newer active probe.
         let (tx_old, rx_old) = async_channel::bounded(1);
@@ -1400,13 +1641,13 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 cancel_probe(view);
-                view.model_probe_cancel = Some(token_old.clone());
-                let gen_old = view.model_probe_generation;
+                view.models.model_probe_cancel = Some(token_old.clone());
+                let gen_old = view.models.model_probe_generation;
                 spawn_probe_completion(view, rx_old, false, Locale::English, gen_old, cx);
 
                 cancel_probe(view);
-                view.model_probe_cancel = Some(token_new.clone());
-                let gen_new = view.model_probe_generation;
+                view.models.model_probe_cancel = Some(token_new.clone());
+                let gen_new = view.models.model_probe_generation;
                 spawn_probe_completion(view, rx_new, false, Locale::English, gen_new, cx);
             });
         });
@@ -1415,11 +1656,11 @@ mod tests {
         tx_old.try_send(ok()).unwrap();
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_probe_notice.clone())
+            cx.update(|_, cx| view.read(cx).models.model_probe_notice.clone())
                 .as_deref(),
             Some("Testing…")
         );
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_some()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_some()));
 
         // 4. Current-generation response updates model_probe_notice normally.
         tx_new
@@ -1430,9 +1671,10 @@ mod tests {
             }))
             .unwrap();
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_none()));
         assert!(cx.update(|_, cx| {
             view.read(cx)
+                .models
                 .model_probe_notice
                 .as_deref()
                 .is_some_and(|n| n.starts_with("OK · ") && n.ends_with(" · OK"))
@@ -1523,15 +1765,15 @@ mod tests {
         let generation = cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 cancel_probe(view);
-                view.model_notice = Some("Profile saved".into());
-                view.model_probe_cancel = Some(ui_cancel.clone());
-                let generation = view.model_probe_generation;
+                view.models.model_notice = Some("Profile saved".into());
+                view.models.model_probe_cancel = Some(ui_cancel.clone());
+                let generation = view.models.model_probe_generation;
                 spawn_probe_completion(view, rx, false, Locale::English, generation, cx);
                 generation
             })
         });
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_probe_notice.clone())
+            cx.update(|_, cx| view.read(cx).models.model_probe_notice.clone())
                 .as_deref(),
             Some("Testing…")
         );
@@ -1556,19 +1798,14 @@ mod tests {
             .expect("probe request reached loopback server");
 
         // Now edit the API key while the real probe is in flight.
-        let key = cx.update(|window, _| {
-            gpui_kit::base::test_support::snapshots(window)
-                .into_iter()
-                .find(|element| element.role() == Some(gpui::Role::PasswordInput))
-                .expect("password input")
-        });
+        let key = find_model_api_key_input(cx);
         cx.simulate_click(key.bounds().center(), Modifiers::default());
         cx.simulate_input("edited-mid-flight");
         cx.run_until_parked();
         assert!(ui_cancel.is_cancelled());
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_generation > generation));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_generation > generation));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_none()));
 
         // Release the delayed 200 OK SSE response, collect the real Ok(ProbeResult),
         // and deliver it to the UI task on the test thread (respecting GPUI's TestScheduler).
@@ -1586,10 +1823,10 @@ mod tests {
 
         tx.try_send(late_result).unwrap();
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_notice.is_none()));
-        assert!(cx.update(|_, cx| view.read(cx).model_probe_cancel.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_notice.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).models.model_probe_cancel.is_none()));
         assert_eq!(
-            cx.update(|_, cx| view.read(cx).model_notice.clone())
+            cx.update(|_, cx| view.read(cx).models.model_notice.clone())
                 .as_deref(),
             Some("Profile saved")
         );

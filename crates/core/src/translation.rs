@@ -1,4 +1,5 @@
 //! Translation adapters and the shared, cancellable request deadline.
+use crate::llm::LlmError;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -6,62 +7,6 @@ use tokio_util::sync::CancellationToken;
 pub enum QuickProvider {
     Google,
     Microsoft,
-}
-
-/// Keep the DeepL credential namespace physically separate from model profile IDs.
-#[cfg(windows)]
-pub fn deepl_credentials(
-    directory: &std::path::Path,
-) -> Result<crate::credentials::WindowsCredentials, String> {
-    let directory = directory.join("translation-credentials");
-    std::fs::create_dir_all(&directory).map_err(|_| "credential_store_unavailable")?;
-    crate::credentials::WindowsCredentials::new(&directory)
-}
-
-#[cfg(windows)]
-pub fn configured_service(
-    database: &crate::config::SettingsDatabase,
-    settings: &crate::settings::TranslationSettings,
-    timeout: Duration,
-) -> Result<TranslationService, String> {
-    use crate::settings::TranslationChannel;
-    match settings.channel {
-        TranslationChannel::Google => {
-            TranslationService::quick(QuickProvider::Google, timeout).map_err(str::to_owned)
-        }
-        TranslationChannel::Microsoft => {
-            TranslationService::quick(QuickProvider::Microsoft, timeout).map_err(str::to_owned)
-        }
-        TranslationChannel::DeepLFree | TranslationChannel::DeepLPro => {
-            let store = deepl_credentials(database.directory())?;
-            let secret = store
-                .read("deepl")
-                .map_err(|_| "credential_unreadable")?
-                .ok_or("credential_missing")?;
-            let key = std::str::from_utf8(&secret)
-                .map_err(|_| "credential_unreadable")?
-                .to_owned();
-            TranslationService::deepl(
-                settings.channel == TranslationChannel::DeepLFree,
-                key,
-                timeout,
-            )
-            .map_err(str::to_owned)
-        }
-        TranslationChannel::Model => {
-            let store = crate::credentials::WindowsCredentials::new(database.directory())
-                .map_err(|_| "credential_unreadable")?;
-            let model = crate::llm::service::ModelService::new(database, &store)
-                .resolve(crate::llm::service::TaskSlot::Translation)
-                .map_err(|e| e.code())?;
-            Ok(TranslationService::model(
-                model.provider,
-                model.model,
-                model.temperature,
-                timeout,
-            ))
-        }
-    }
 }
 
 enum Backend {
@@ -119,16 +64,16 @@ pub async fn translate_with_model(
                     LlmMessage::user_text(&request.text),
                 ],
                 temperature: None,
-                max_tokens: Some(20),
+                max_tokens: None,
                 stream: false,
                 response_format: LlmResponseFormat::Text,
             };
-            source = provider
+            let mut detected = provider
                 .complete(detection, cancel.clone(), &mut |_| {})
                 .await?
-                .text
-                .trim()
-                .to_owned();
+                .text;
+            crate::llm::thinking::strip_leading_think_blocks(&mut detected, &mut false, true)?;
+            source = detected.trim().to_owned();
             if !valid_language(&source, false) {
                 return Err(LlmError::InvalidResponse);
             }
@@ -155,45 +100,8 @@ pub async fn translate_with_model(
             stream: true,
             response_format: LlmResponseFormat::Text,
         };
-        let mut text = String::new();
-        let mut pending = String::new();
-        let mut skipping = false;
-        let mut prefix_done = false;
-        let mut callback = |part: &str| {
-            if prefix_done {
-                text.push_str(part);
-                emit(part);
-                return;
-            }
-            pending.push_str(part);
-            if crate::llm::openai_compatible::strip_leading_think_blocks(
-                &mut pending,
-                &mut skipping,
-                false,
-            )
-            .unwrap_or(false)
-            {
-                prefix_done = true;
-                text.push_str(&pending);
-                emit(&pending);
-                pending.clear();
-            }
-        };
-        provider
-            .complete(translation, cancel.clone(), &mut callback)
-            .await?;
-        if !prefix_done {
-            crate::llm::openai_compatible::strip_leading_think_blocks(
-                &mut pending,
-                &mut skipping,
-                true,
-            )?;
-            text.push_str(&pending);
-            emit(&pending);
-        }
-        if text.trim().is_empty() {
-            return Err(LlmError::InvalidResponse);
-        }
+        let text =
+            crate::llm::complete_visible(provider, translation, cancel.clone(), emit).await?;
         Ok(TranslationResult {
             text,
             source,
@@ -203,9 +111,10 @@ pub async fn translate_with_model(
     tokio::select! { biased; _ = cancel.cancelled() => Err(crate::llm::LlmError::Cancelled), result = tokio::time::timeout(timeout, future) => result.unwrap_or(Err(crate::llm::LlmError::Timeout)) }
 }
 
-/// Translate a user-selected image using the model routed to text translation.
+/// Translate a user-selected image using the configured visual recognition model.
 pub struct ImageTranslationRequest {
     pub image: crate::ports::Raster,
+    pub encoding: crate::recognition::ImageEncoding,
     pub source: String,
     pub target: String,
     pub alternate_target: String,
@@ -221,9 +130,9 @@ pub async fn translate_image_with_model(
     emit: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String, crate::llm::LlmError> {
     use crate::llm::{LlmContentPart, LlmError, LlmMessage, LlmRequest, LlmResponseFormat};
-    use base64::Engine as _;
     let ImageTranslationRequest {
         image,
+        encoding,
         source,
         target,
         alternate_target,
@@ -237,13 +146,8 @@ pub async fn translate_image_with_model(
     }
     let future = async {
         let encoded = tokio::task::spawn_blocking(move || {
-            let image = image::RgbaImage::from_raw(image.width, image.height, image.rgba)
-                .ok_or(LlmError::InvalidRequest)?;
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(image)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .map_err(|_| LlmError::InvalidRequest)?;
-            Ok::<_, LlmError>(base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()))
+            crate::recognition::encode_upload_image(&image, encoding)
+                .map_err(|_| LlmError::InvalidRequest)
         })
         .await
         .map_err(|_| LlmError::InvalidRequest)??;
@@ -256,7 +160,7 @@ pub async fn translate_image_with_model(
                 LlmMessage::system(prompt),
                 LlmMessage::user_parts(vec![
                     LlmContentPart::Text("Translate the image.".into()),
-                    LlmContentPart::image_data_url_high(format!("data:image/png;base64,{encoded}")),
+                    LlmContentPart::image_data_url_high(encoded),
                 ]),
             ],
             temperature,
@@ -264,45 +168,7 @@ pub async fn translate_image_with_model(
             stream: true,
             response_format: LlmResponseFormat::Text,
         };
-        let mut text = String::new();
-        let mut pending = String::new();
-        let mut skipping = false;
-        let mut prefix_done = false;
-        let mut callback = |part: &str| {
-            if prefix_done {
-                text.push_str(part);
-                emit(part);
-                return;
-            }
-            pending.push_str(part);
-            if crate::llm::openai_compatible::strip_leading_think_blocks(
-                &mut pending,
-                &mut skipping,
-                false,
-            )
-            .unwrap_or(false)
-            {
-                prefix_done = true;
-                text.push_str(&pending);
-                emit(&pending);
-                pending.clear();
-            }
-        };
-        provider
-            .complete(request, cancel.clone(), &mut callback)
-            .await?;
-        if !prefix_done {
-            crate::llm::openai_compatible::strip_leading_think_blocks(
-                &mut pending,
-                &mut skipping,
-                true,
-            )?;
-            text.push_str(&pending);
-            emit(&pending);
-        }
-        if text.trim().is_empty() {
-            return Err(LlmError::InvalidResponse);
-        }
+        let text = crate::llm::complete_visible(provider, request, cancel.clone(), emit).await?;
         Ok(text)
     };
     tokio::select! { biased; _ = cancel.cancelled() => Err(LlmError::Cancelled), result = tokio::time::timeout(timeout, future) => result.unwrap_or(Err(LlmError::Timeout)) }
@@ -328,6 +194,41 @@ pub struct ScreenshotTranslation {
 }
 
 impl ScreenshotTranslation {
+    /// Run the native workspace pipeline while keeping OCR errors typed and
+    /// publishing editable source text before resolving any remote provider.
+    pub async fn run_with(
+        image: Option<crate::ports::Raster>,
+        vision: bool,
+        mut request: TranslationRequest,
+        cancel: CancellationToken,
+        engine: std::sync::Arc<dyn crate::recognition::TextEngine>,
+        resolve: impl FnOnce() -> Result<TranslationService, LlmError>,
+        emit: &mut (dyn FnMut(ScreenshotTranslationEvent) + Send),
+    ) -> anyhow::Result<Option<TranslationResult>> {
+        if let Some(image) = image {
+            if vision {
+                resolve()?
+                    .translate_image(image, &request, cancel, &mut |delta| {
+                        emit(ScreenshotTranslationEvent::Delta(delta.into()))
+                    })
+                    .await?;
+                return Ok(None);
+            }
+            let mut ocr = crate::recognition::OcrManager::new();
+            request.text = recognize_source(&mut ocr, image, engine, cancel.clone()).await?;
+            ocr.close();
+            emit(ScreenshotTranslationEvent::Source(request.text.clone()));
+            if cancel.is_cancelled() {
+                return Err(LlmError::Cancelled.into());
+            }
+        }
+        let result = resolve()?
+            .translate(request, cancel, &mut |delta| {
+                emit(ScreenshotTranslationEvent::Delta(delta.into()))
+            })
+            .await?;
+        Ok(Some(result))
+    }
     pub fn new(service: TranslationService) -> Self {
         Self {
             service,
@@ -347,7 +248,7 @@ impl ScreenshotTranslation {
         engine: std::sync::Arc<dyn crate::recognition::TextEngine>,
         options: TranslationRequest,
         emit: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<ScreenshotTranslationResult, String> {
+    ) -> anyhow::Result<ScreenshotTranslationResult> {
         self.start_with_events(image, engine, options, &mut |event| {
             if let ScreenshotTranslationEvent::Delta(delta) = event {
                 emit(&delta);
@@ -362,26 +263,16 @@ impl ScreenshotTranslation {
         engine: std::sync::Arc<dyn crate::recognition::TextEngine>,
         options: TranslationRequest,
         emit: &mut (dyn FnMut(ScreenshotTranslationEvent) + Send),
-    ) -> Result<ScreenshotTranslationResult, String> {
+    ) -> anyhow::Result<ScreenshotTranslationResult> {
         self.ocr.close();
         self.options = None;
         if self.cancel.is_cancelled() {
-            return Err("cancelled".into());
+            return Err(LlmError::Cancelled.into());
         }
-        let request = self
-            .ocr
-            .start(image, crate::recognition::RecognitionMode::Text)
-            .map_err(|e| e.to_string())?;
-        let output = tokio::select! {
-            _ = self.cancel.cancelled() => {
-                self.ocr.close();
-                return Err("cancelled".into());
-            }
-            output = request.run(engine) => output.map_err(|e| e.to_string())?,
-        };
+        let text = recognize_source(&mut self.ocr, image, engine, self.cancel.clone()).await?;
         self.options = Some(options);
-        emit(ScreenshotTranslationEvent::Source(output.text.clone()));
-        self.retranslate(output.text, &mut |delta| {
+        emit(ScreenshotTranslationEvent::Source(text.clone()));
+        self.retranslate(text, &mut |delta| {
             emit(ScreenshotTranslationEvent::Delta(delta.to_owned()))
         })
         .await
@@ -391,14 +282,17 @@ impl ScreenshotTranslation {
         &mut self,
         text: String,
         emit: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<ScreenshotTranslationResult, String> {
-        let mut request = self.options.clone().ok_or("unconfigured")?;
+    ) -> anyhow::Result<ScreenshotTranslationResult> {
+        let mut request = self
+            .options
+            .clone()
+            .ok_or_else(|| anyhow::Error::new(LlmError::Unconfigured))?;
         request.text = text.clone();
         let translation = self
             .service
             .translate(request, self.cancel.clone(), emit)
             .await
-            .map_err(str::to_owned)?;
+            .map_err(anyhow::Error::new)?;
         Ok(ScreenshotTranslationResult {
             source_text: text,
             translation,
@@ -412,21 +306,40 @@ impl ScreenshotTranslation {
     }
 }
 
+async fn recognize_source(
+    ocr: &mut crate::recognition::OcrManager,
+    image: crate::ports::Raster,
+    engine: std::sync::Arc<dyn crate::recognition::TextEngine>,
+    cancel: CancellationToken,
+) -> anyhow::Result<String> {
+    let request = ocr.start(image, crate::recognition::RecognitionMode::Text)?;
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => { ocr.close(); Err(LlmError::Cancelled.into()) },
+        result = request.run(engine) => Ok(result?.text),
+    }
+}
+
 pub struct TranslationService {
     provider: Backend,
     endpoint: String,
     client: Option<reqwest::Client>,
     timeout: Duration,
+    image_encoding: crate::recognition::ImageEncoding,
 }
 
 impl TranslationService {
+    pub fn with_image_encoding(mut self, encoding: crate::recognition::ImageEncoding) -> Self {
+        self.image_encoding = encoding;
+        self
+    }
     pub async fn translate_image(
         &self,
         image: crate::ports::Raster,
         request: &TranslationRequest,
         cancel: CancellationToken,
         emit: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, LlmError> {
         if let Backend::Model {
             provider,
             model,
@@ -439,6 +352,7 @@ impl TranslationService {
                 *temperature,
                 ImageTranslationRequest {
                     image,
+                    encoding: self.image_encoding,
                     source: request.source.clone(),
                     target: request.target.clone(),
                     alternate_target: request.alternate_target.clone(),
@@ -448,9 +362,8 @@ impl TranslationService {
                 emit,
             )
             .await
-            .map_err(|error| error.code())
         } else {
-            Err("unconfigured")
+            Err(LlmError::Unconfigured)
         }
     }
     pub fn model(
@@ -468,9 +381,10 @@ impl TranslationService {
             endpoint: String::new(),
             client: None,
             timeout,
+            image_encoding: Default::default(),
         }
     }
-    pub fn quick(provider: QuickProvider, timeout: Duration) -> Result<Self, &'static str> {
+    pub fn quick(provider: QuickProvider, timeout: Duration) -> Result<Self, LlmError> {
         let endpoint = match provider {
             QuickProvider::Google => "https://translate.googleapis.com/translate_a/single",
             QuickProvider::Microsoft => "https://edge.microsoft.com/translate/translatetext",
@@ -482,25 +396,37 @@ impl TranslationService {
         provider: QuickProvider,
         endpoint: String,
         timeout: Duration,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, LlmError> {
         Self::new(Backend::Quick(provider), endpoint, timeout)
     }
 
-    pub fn deepl(free: bool, key: String, timeout: Duration) -> Result<Self, &'static str> {
+    pub fn deepl(free: bool, key: String, timeout: Duration) -> Result<Self, LlmError> {
+        Self::deepl_with_secret(free, zeroize::Zeroizing::new(key), timeout)
+    }
+
+    pub fn deepl_with_secret(
+        free: bool,
+        key: zeroize::Zeroizing<String>,
+        timeout: Duration,
+    ) -> Result<Self, LlmError> {
         let endpoint = if free {
             "https://api-free.deepl.com/v2/translate"
         } else {
             "https://api.deepl.com/v2/translate"
         };
-        Self::deepl_at(endpoint.into(), key, timeout)
+        Self::deepl_at_with_secret(endpoint.into(), key, timeout)
     }
 
-    pub fn deepl_at(
+    pub fn deepl_at(endpoint: String, key: String, timeout: Duration) -> Result<Self, LlmError> {
+        Self::deepl_at_with_secret(endpoint, zeroize::Zeroizing::new(key), timeout)
+    }
+
+    fn deepl_at_with_secret(
         endpoint: String,
-        key: String,
+        key: zeroize::Zeroizing<String>,
         timeout: Duration,
-    ) -> Result<Self, &'static str> {
-        let url = url::Url::parse(&endpoint).map_err(|_| "invalid_request")?;
+    ) -> Result<Self, LlmError> {
+        let url = url::Url::parse(&endpoint).map_err(|_| LlmError::InvalidRequest)?;
         let loopback = url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
         if !(loopback
@@ -509,32 +435,29 @@ impl TranslationService {
             || key.is_empty()
             || key.bytes().any(|b| !b.is_ascii_graphic())
         {
-            return Err("invalid_request");
+            return Err(LlmError::InvalidRequest);
         }
-        Self::new(
-            Backend::DeepL(zeroize::Zeroizing::new(key)),
-            endpoint,
-            timeout,
-        )
+        Self::new(Backend::DeepL(key), endpoint, timeout)
     }
 
-    fn new(provider: Backend, endpoint: String, timeout: Duration) -> Result<Self, &'static str> {
-        let url = url::Url::parse(&endpoint).map_err(|_| "invalid_request")?;
+    fn new(provider: Backend, endpoint: String, timeout: Duration) -> Result<Self, LlmError> {
+        let url = url::Url::parse(&endpoint).map_err(|_| LlmError::InvalidRequest)?;
         if url.scheme() != "https"
             && !(url.scheme() == "http"
                 && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
         {
-            return Err("invalid_request");
+            return Err(LlmError::InvalidRequest);
         }
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|_| "network_error")?;
+            .map_err(|_| LlmError::Network)?;
         Ok(Self {
             provider,
             endpoint,
             client: Some(client),
             timeout,
+            image_encoding: Default::default(),
         })
     }
 
@@ -543,7 +466,7 @@ impl TranslationService {
         request: TranslationRequest,
         cancel: CancellationToken,
         emit: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<TranslationResult, &'static str> {
+    ) -> Result<TranslationResult, LlmError> {
         if let Backend::Model {
             provider,
             model,
@@ -559,15 +482,14 @@ impl TranslationService {
                 cancel,
                 emit,
             )
-            .await
-            .map_err(|error| error.code());
+            .await;
         }
         if request.text.trim().is_empty()
             || !valid_language(&request.source, true)
             || !valid_language(&request.target, false)
             || !valid_language(&request.alternate_target, false)
         {
-            return Err("invalid_request");
+            return Err(LlmError::InvalidRequest);
         }
         let future = async {
             let mut target = request.target.clone();
@@ -575,7 +497,7 @@ impl TranslationService {
                 target = request.alternate_target.clone();
             }
             if request.source != "auto" && same_language(&request.source, &target) {
-                return Err("invalid_request");
+                return Err(LlmError::InvalidRequest);
             }
             if matches!(&self.provider, Backend::DeepL(_))
                 && request.source != "auto"
@@ -583,7 +505,7 @@ impl TranslationService {
                 && chinese_script(&target).is_some()
                 && !same_language(&request.source, &target)
             {
-                return Err("deepl_chinese_script_unsupported");
+                return Err(LlmError::DeepLChineseScriptUnsupported);
             }
             let limit = match &self.provider {
                 Backend::Quick(QuickProvider::Google) => 4000,
@@ -606,7 +528,7 @@ impl TranslationService {
                     if same_language(&source, &target) {
                         target = request.alternate_target.clone();
                         if same_language(&source, &target) {
-                            return Err("invalid_request");
+                            return Err(LlmError::InvalidRequest);
                         }
                         translated = self.request(body, &source, &target).await?.0;
                     }
@@ -624,7 +546,7 @@ impl TranslationService {
                 target,
             })
         };
-        tokio::select! { biased; _ = cancel.cancelled() => Err("cancelled"), result = tokio::time::timeout(self.timeout, future) => result.unwrap_or(Err("timeout")) }
+        tokio::select! { biased; _ = cancel.cancelled() => Err(LlmError::Cancelled), result = tokio::time::timeout(self.timeout, future) => result.unwrap_or(Err(LlmError::Timeout)) }
     }
 
     async fn request(
@@ -632,8 +554,8 @@ impl TranslationService {
         text: &str,
         source: &str,
         target: &str,
-    ) -> Result<(String, String), &'static str> {
-        let client = self.client.as_ref().ok_or("invalid_request")?;
+    ) -> Result<(String, String), LlmError> {
+        let client = self.client.as_ref().ok_or(LlmError::InvalidRequest)?;
         let builder = match &self.provider {
             Backend::Quick(QuickProvider::Google) => {
                 let body = url::form_urlencoded::Serializer::new(String::new())
@@ -654,7 +576,8 @@ impl TranslationService {
                     .body(body)
             }
             Backend::Quick(QuickProvider::Microsoft) => {
-                let mut url = url::Url::parse(&self.endpoint).map_err(|_| "invalid_request")?;
+                let mut url =
+                    url::Url::parse(&self.endpoint).map_err(|_| LlmError::InvalidRequest)?;
                 url.query_pairs_mut()
                     .append_pair("to", microsoft_language(target))
                     .append_pair("isEnterpriseClient", "false");
@@ -686,78 +609,80 @@ impl TranslationService {
                     )
                     .json(&payload)
             }
-            Backend::Model { .. } => return Err("invalid_request"),
+            Backend::Model { .. } => return Err(LlmError::InvalidRequest),
         };
-        let mut response = builder.send().await.map_err(|_| "network_error")?;
+        let mut response = builder.send().await.map_err(|_| LlmError::Network)?;
         if !response.status().is_success() {
             return Err(match (&self.provider, response.status().as_u16()) {
-                (Backend::DeepL(_), 401 | 403) => "auth_failed",
-                (Backend::DeepL(_), 429 | 456) => "quota_or_rate_limited",
-                _ => "service_unavailable",
+                (Backend::DeepL(_), 401 | 403) => LlmError::AuthFailed,
+                (Backend::DeepL(_), 429 | 456) => LlmError::QuotaOrRateLimited,
+                _ => LlmError::ServiceUnavailable,
             });
         }
         let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await.map_err(|_| "network_error")? {
+        while let Some(part) = response.chunk().await.map_err(|_| LlmError::Network)? {
             if bytes.len() + part.len() > 256 * 1024 {
-                return Err("invalid_response");
+                return Err(LlmError::InvalidResponse);
             }
             bytes.extend_from_slice(&part);
         }
         let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid_response")?;
+            serde_json::from_slice(&bytes).map_err(|_| LlmError::InvalidResponse)?;
         match &self.provider {
             Backend::Quick(QuickProvider::Google) => {
                 let items = value
                     .get(0)
                     .and_then(|v| v.as_array())
-                    .ok_or("invalid_response")?;
+                    .ok_or(LlmError::InvalidResponse)?;
                 let mut text = String::new();
                 for item in items {
                     text.push_str(
                         item.get(0)
                             .and_then(|v| v.as_str())
-                            .ok_or("invalid_response")?,
+                            .ok_or(LlmError::InvalidResponse)?,
                     );
                 }
                 let detected = value.get(2).and_then(|v| v.as_str()).unwrap_or(source);
                 if text.is_empty() || !valid_language(detected, false) {
-                    return Err("invalid_response");
+                    return Err(LlmError::InvalidResponse);
                 }
                 Ok((text, detected.into()))
             }
             Backend::Quick(QuickProvider::Microsoft) => {
-                let item = value.get(0).ok_or("invalid_response")?;
+                let item = value.get(0).ok_or(LlmError::InvalidResponse)?;
                 let text = item
                     .pointer("/translations/0/text")
                     .and_then(|v| v.as_str())
                     .filter(|v| !v.is_empty())
-                    .ok_or("invalid_response")?;
+                    .ok_or(LlmError::InvalidResponse)?;
                 let detected = item
                     .pointer("/detectedLanguage/language")
                     .and_then(|v| v.as_str())
                     .unwrap_or(source);
                 if !valid_language(detected, false) {
-                    return Err("invalid_response");
+                    return Err(LlmError::InvalidResponse);
                 }
                 Ok((text.into(), detected.into()))
             }
             Backend::DeepL(_) => {
-                let item = value.pointer("/translations/0").ok_or("invalid_response")?;
+                let item = value
+                    .pointer("/translations/0")
+                    .ok_or(LlmError::InvalidResponse)?;
                 let text = item
                     .get("text")
                     .and_then(|v| v.as_str())
                     .filter(|v| !v.is_empty())
-                    .ok_or("invalid_response")?;
+                    .ok_or(LlmError::InvalidResponse)?;
                 let detected = item
                     .get("detected_source_language")
                     .and_then(|v| v.as_str())
                     .unwrap_or(source);
                 if !valid_language(detected, false) {
-                    return Err("invalid_response");
+                    return Err(LlmError::InvalidResponse);
                 }
                 Ok((text.into(), detected.into()))
             }
-            Backend::Model { .. } => Err("invalid_request"),
+            Backend::Model { .. } => Err(LlmError::InvalidRequest),
         }
     }
 }
@@ -856,6 +781,10 @@ fn deepl_target(language: &str) -> String {
 }
 
 fn chunks(mut text: &str, limit: usize) -> Vec<(&str, &str)> {
+    if text.chars().take(limit + 1).count() <= limit {
+        let body = text.trim_end_matches(char::is_whitespace);
+        return vec![(body, &text[body.len()..])];
+    }
     let mut result = Vec::new();
     while !text.is_empty() {
         let end = text
@@ -863,16 +792,20 @@ fn chunks(mut text: &str, limit: usize) -> Vec<(&str, &str)> {
             .nth(limit)
             .map_or(text.len(), |(i, _)| i);
         let prefix = &text[..end];
-        let cut = prefix.find(['\r', '\n']).unwrap_or_else(|| {
-            if end == text.len() {
-                end
-            } else {
-                prefix
-                    .rfind(char::is_whitespace)
-                    .filter(|i| *i > 0)
-                    .unwrap_or(end)
-            }
-        });
+        let cut = prefix
+            .find("\r\n\r\n")
+            .or_else(|| prefix.find("\n\n"))
+            .filter(|i| *i > 0)
+            .unwrap_or_else(|| {
+                if end == text.len() {
+                    end
+                } else {
+                    prefix
+                        .rfind(char::is_whitespace)
+                        .filter(|i| *i > 0)
+                        .unwrap_or(end)
+                }
+            });
         let body = text[..cut].trim_end_matches(char::is_whitespace);
         let next = text.len() - text[cut..].trim_start_matches(char::is_whitespace).len();
         result.push((body, &text[body.len()..next]));

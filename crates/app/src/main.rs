@@ -3,6 +3,7 @@
 compile_error!("Vane-Snip supports only x86_64-pc-windows-msvc.");
 mod appearance;
 mod assets;
+mod configured_translation;
 mod desktop;
 mod editor;
 mod editor_document;
@@ -22,6 +23,7 @@ mod settings_center;
 mod shell;
 mod translation;
 mod window_capture;
+mod windows_credentials;
 mod windows_ocr;
 use gpui::prelude::*;
 use std::{path::PathBuf, rc::Rc};

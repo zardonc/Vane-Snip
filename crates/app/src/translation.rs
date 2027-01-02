@@ -1,4 +1,5 @@
 //! Ephemeral text and screenshot translation workspace.
+use crate::configured_translation::configured_service;
 use crate::{shell::pill, windows_ocr::active_text_engine};
 use gpui::{
     AnyWindowHandle, App, Context, Entity, Global, Render, Task, WeakEntity, Window, div,
@@ -6,11 +7,10 @@ use gpui::{
 };
 use gpui_kit::component::{
     IndexPath,
-    button::Toggle,
-    clipboard::Clipboard,
+    button::Button,
     input::{Textarea, TextareaState},
     resizable::{h_resizable, resizable_panel},
-    select::{SearchableVec, Select, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -21,9 +21,7 @@ use vane_core::{
     recognition::TextEngine,
     runtime::Background,
     settings::{ScreenshotTranslationMode, TranslationChannel},
-    translation::{
-        TranslationRequest, TranslationService, configured_service, resolve_alternate_target,
-    },
+    translation::{TranslationRequest, TranslationService, resolve_alternate_target},
 };
 
 pub struct TranslationDirectory(pub PathBuf);
@@ -102,7 +100,28 @@ fn release_pinned_target(handle: AnyWindowHandle, cx: &mut App) {
     }
 }
 
-type Choices = SearchableVec<&'static str>;
+#[derive(Clone)]
+struct Choice {
+    value: &'static str,
+    label: String,
+}
+impl SelectItem for Choice {
+    type Value = &'static str;
+    fn title(&self) -> gpui::SharedString {
+        self.label.clone().into()
+    }
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+type Choices = SearchableVec<Choice>;
+pub(crate) struct Back;
+impl gpui::EventEmitter<Back> for TranslationView {}
+fn language_label(locale: Locale, code: &str) -> String {
+    vane_core::i18n::Catalog::global()
+        .language_name(locale, code)
+        .into()
+}
 const LANGUAGES: [&str; 10] = [
     "auto", "zh-CN", "en", "ja", "ko", "fr", "de", "es", "ru", "zh-TW",
 ];
@@ -112,7 +131,7 @@ enum Event {
     Source(String),
     Delta(String),
     Languages(String, String),
-    Finished(Result<(), String>),
+    Finished(anyhow::Result<()>),
 }
 
 pub struct TranslationView {
@@ -130,17 +149,49 @@ pub struct TranslationView {
     status: Option<String>,
     actual_languages: Option<(String, String)>,
     pinned: bool,
+    vision_image: Option<Raster>,
+    pub(crate) embedded: bool,
+    options_open: bool,
+    aligned_paragraph: usize,
 }
 
 fn picker(
     items: Vec<&'static str>,
     selected: usize,
+    locale: Locale,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SelectState<Choices>> {
     cx.new(|cx| {
         SelectState::new(
-            SearchableVec::new(items),
+            SearchableVec::new(
+                items
+                    .into_iter()
+                    .map(|value| {
+                        let label = if LANGUAGES.contains(&value) {
+                            language_label(locale, value)
+                        } else if value == "Model" {
+                            vane_core::i18n::Catalog::bundled()
+                                .text(locale, "translation_model")
+                                .into()
+                        } else if value == "DeepL Free" || value == "DeepL Pro" {
+                            vane_core::i18n::Catalog::global()
+                                .text(
+                                    locale,
+                                    if value == "DeepL Free" {
+                                        "provider_deepl_free"
+                                    } else {
+                                        "provider_deepl_pro"
+                                    },
+                                )
+                                .into()
+                        } else {
+                            value.into()
+                        };
+                        Choice { value, label }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             Some(IndexPath::new(selected)),
             window,
             cx,
@@ -156,6 +207,10 @@ impl TranslationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<crate::appearance::LiveTheme>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         let settings = SettingsDatabase::open(&directory)
             .and_then(|db| db.load_application())
             .unwrap_or_default()
@@ -167,7 +222,7 @@ impl TranslationView {
             TranslationChannel::DeepLFree => 3,
             TranslationChannel::DeepLPro => 4,
         };
-        Self {
+        let view = Self {
             source: cx.new(|cx| TextareaState::new(window, cx)),
             output: cx.new(|cx| TextareaState::new(window, cx)),
             from: picker(
@@ -176,6 +231,7 @@ impl TranslationView {
                     .iter()
                     .position(|v| *v == settings.source)
                     .unwrap_or(0),
+                locale,
                 window,
                 cx,
             ),
@@ -185,10 +241,11 @@ impl TranslationView {
                     .iter()
                     .position(|v| *v == settings.target)
                     .unwrap_or(0),
+                locale,
                 window,
                 cx,
             ),
-            provider: picker(PROVIDERS.to_vec(), channel, window, cx),
+            provider: picker(PROVIDERS.to_vec(), channel, locale, window, cx),
             directory,
             background,
             locale,
@@ -198,10 +255,74 @@ impl TranslationView {
             status: None,
             actual_languages: None,
             pinned: false,
+            vision_image: None,
+            embedded: false,
+            options_open: false,
+            aligned_paragraph: 0,
+        };
+        for picker in [&view.from, &view.to, &view.provider] {
+            cx.subscribe(picker, |view, _, _: &SelectEvent<Choices>, cx| {
+                view.persist_preferences(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+        view
+    }
+
+    fn persist_preferences(&mut self, cx: &App) {
+        let from = self
+            .from
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or("auto");
+        let to = self
+            .to
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or("zh-CN");
+        let channel = match self
+            .provider
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or("Google")
+        {
+            "Microsoft" => TranslationChannel::Microsoft,
+            "Model" => TranslationChannel::Model,
+            "DeepL Free" => TranslationChannel::DeepLFree,
+            "DeepL Pro" => TranslationChannel::DeepLPro,
+            _ => TranslationChannel::Google,
+        };
+        if let Err(error) = SettingsDatabase::open(&self.directory).and_then(|db| {
+            db.update_application(|app| {
+                app.translation.alternate_target = resolve_alternate_target(
+                    to,
+                    &app.translation.target,
+                    &app.translation.alternate_target,
+                );
+                app.translation.source = from.into();
+                app.translation.target = to.into();
+                app.translation.channel = channel;
+                Ok(())
+            })
+        }) {
+            self.status = Some(display_error(&error, self.locale));
         }
     }
 
     fn run(&mut self, image: Option<Raster>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(image) = &image {
+            let vision = SettingsDatabase::open(&self.directory)
+                .and_then(|db| db.load_application())
+                .is_ok_and(|app| {
+                    app.translation.screenshot_mode == ScreenshotTranslationMode::Vision
+                });
+            self.vision_image = vision.then(|| image.clone());
+        }
+        let image = image.or_else(|| self.vision_image.clone());
         if let Some(cancel) = self.cancellation.take() {
             cancel.cancel();
         }
@@ -258,6 +379,12 @@ impl TranslationView {
                 app.translation.channel = channel;
                 app.translation.source = from;
                 app.translation.target = to;
+                // Persist the user's text route before a one-shot vision override.
+                db.update_application(|next| {
+                    next.translation = app.translation.clone();
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
                 let vision = image.is_some()
                     && app.translation.screenshot_mode == ScreenshotTranslationMode::Vision;
                 if vision {
@@ -279,15 +406,38 @@ impl TranslationView {
                         request,
                         cancel,
                         active_text_engine(),
-                        move || configured_service(&db, &settings, Duration::from_secs(90)),
+                        move || {
+                            if vision {
+                                crate::configured_translation::configured_image_service(
+                                    &db,
+                                    Duration::from_secs(90),
+                                )
+                            } else {
+                                configured_service(&db, &settings, Duration::from_secs(90))
+                            }
+                        },
                         &send,
                     )
                     .await
                 }
-                Err(error) => Err(error),
+                Err(error) => Err(anyhow::Error::msg(error)),
             };
             let _ = send.send(Event::Finished(result)).await;
         });
+        #[cfg(test)]
+        let receive = {
+            // Like recognition windows, wait at the real Tokio boundary: GPUI's
+            // deterministic scheduler cannot be woken from an external thread.
+            let (queued, ready) = async_channel::unbounded();
+            while let Ok(event) = receive.recv_blocking() {
+                let finished = matches!(&event, Event::Finished(_));
+                queued.try_send(event).expect("local event receiver");
+                if finished {
+                    break;
+                }
+            }
+            ready
+        };
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = receive.recv().await {
@@ -311,9 +461,8 @@ impl TranslationView {
                             }
                             Event::Finished(result) => {
                                 view.cancellation = None;
-                                view.status = result
-                                    .err()
-                                    .map(|error| friendly_error(&error, view.locale));
+                                view.status =
+                                    result.err().map(|error| display_error(&error, view.locale));
                             }
                         }
                         cx.notify();
@@ -337,117 +486,74 @@ impl Drop for TranslationView {
 async fn execute_translation(
     image: Option<Raster>,
     vision: bool,
-    mut request: TranslationRequest,
+    request: TranslationRequest,
     cancel: CancellationToken,
     engine: Arc<dyn TextEngine>,
-    resolve_service: impl FnOnce() -> Result<TranslationService, String>,
+    resolve_service: impl FnOnce() -> Result<TranslationService, vane_core::llm::LlmError>,
     send: &async_channel::Sender<Event>,
-) -> Result<(), String> {
-    if let Some(image) = image {
-        if vision {
-            let service = resolve_service()?;
-            return service
-                .translate_image(image, &request, cancel, &mut |text| {
-                    let _ = send.try_send(Event::Delta(text.into()));
-                })
-                .await
-                .map(|_| ())
-                .map_err(str::to_owned);
-        }
-        let mut ocr = vane_core::recognition::OcrManager::new();
-        let ocr_request = ocr
-            .start(image, vane_core::recognition::RecognitionMode::Text)
-            .map_err(|error| error.to_string())?;
-        let output = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err("cancelled".to_owned()),
-            result = ocr_request.run(engine) => result.map_err(|error| error.to_string()),
-        };
-        ocr.close();
-        let output = output?;
-        request.text = output.text.clone();
-        let _ = send.try_send(Event::Source(output.text));
-        if cancel.is_cancelled() {
-            return Err("cancelled".to_owned());
-        }
+) -> anyhow::Result<()> {
+    use vane_core::translation::{ScreenshotTranslation, ScreenshotTranslationEvent};
+    let result = ScreenshotTranslation::run_with(
+        image,
+        vision,
+        request,
+        cancel,
+        engine,
+        resolve_service,
+        &mut |event| {
+            let event = match event {
+                ScreenshotTranslationEvent::Source(text) => Event::Source(text),
+                ScreenshotTranslationEvent::Delta(text) => Event::Delta(text),
+            };
+            let _ = send.try_send(event);
+        },
+    )
+    .await?;
+    if let Some(result) = result {
+        let _ = send.try_send(Event::Languages(result.source, result.target));
     }
-    let service = resolve_service()?;
-    service
-        .translate(request, cancel, &mut |text| {
-            let _ = send.try_send(Event::Delta(text.into()));
-        })
-        .await
-        .map(|result| {
-            let _ = send.try_send(Event::Languages(result.source, result.target));
-        })
-        .map_err(str::to_owned)
+    Ok(())
 }
 
-fn friendly_error(error: &str, locale: Locale) -> String {
-    let zh = locale == Locale::Chinese;
-    let message = match error {
-        "cancelled" => (
-            "已取消翻译。可修改内容后重试。",
-            "Translation cancelled. You can edit and retry.",
-        ),
-        "credential_missing" | "unconfigured" => (
-            "请先在设置中配置翻译渠道或模型，然后重试。",
-            "Configure the translation provider or model in Settings, then retry.",
-        ),
-        "credential_unreadable" => (
-            "翻译密钥无法读取，请在设置中重新保存。",
-            "The translation key cannot be read. Save it again in Settings.",
-        ),
-        "credential_store_unavailable" => (
-            "系统凭据存储不可用，请检查 Windows 凭据权限后重试。",
-            "Credential storage is unavailable. Check Windows permissions and retry.",
-        ),
-        "auth_failed" => (
-            "翻译鉴权失败，请检查密钥和渠道配置后重试。",
-            "Translation authentication failed. Check your key and provider settings, then retry.",
-        ),
-        "quota_or_rate_limited" => (
-            "翻译额度不足或请求过于频繁，请稍后重试或更换渠道。",
-            "Translation quota exceeded or rate limited. Retry later or switch providers.",
-        ),
-        "timeout" => (
-            "翻译超时，请检查网络后重试。",
-            "Translation timed out. Check your connection and retry.",
-        ),
-        "network_error" | "service_unavailable" => (
-            "翻译服务不可用，请检查网络或更换渠道。",
-            "Translation service unavailable. Check your connection or choose another provider.",
-        ),
-        "invalid_response" => (
-            "翻译服务返回了无效结果，请重试或更换渠道。",
-            "The translation service returned an invalid response. Retry or switch providers.",
-        ),
-        "invalid_request" => (
-            "请检查原文及目标语种设置后重试。",
-            "Check the source text and target language settings, then retry.",
-        ),
-        "deepl_chinese_script_unsupported" => (
-            "DeepL 不支持简繁中文互转，请切换为 Google、Microsoft 或模型渠道。",
-            "DeepL does not support Simplified/Traditional Chinese conversion. Switch to Google, Microsoft, or a model provider.",
-        ),
-        _ => (
-            "识别或翻译失败，请检查设置后重试。",
-            "Recognition or translation failed. Check settings and retry.",
-        ),
-    };
-    if zh { message.0 } else { message.1 }.into()
+fn display_error(error: &anyhow::Error, locale: Locale) -> String {
+    if error.is::<crate::windows_ocr::MissingOcrLanguages>() {
+        vane_core::i18n::Catalog::bundled()
+            .text(locale, "ocr_missing_languages")
+            .into()
+    } else {
+        friendly_error(&error.to_string(), locale)
+    }
+}
+
+pub(crate) fn friendly_error(error: &str, locale: Locale) -> String {
+    let catalog = vane_core::i18n::Catalog::bundled();
+    let key = format!("service_{error}");
+    let text = catalog.text(locale, &key);
+    if text == key {
+        catalog.text(locale, "service_unknown").into()
+    } else {
+        text.into()
+    }
 }
 
 impl Render for TranslationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::appearance::palette(window, cx);
-        let zh = self.locale == Locale::Chinese;
-        let translate = if zh { "重译" } else { "Translate" };
-        let copy = if zh {
-            "复制译文"
-        } else {
-            "Copy translation"
-        };
+        let catalog = vane_core::i18n::Catalog::bundled();
+        let text = |key| catalog.text(self.locale, key).to_owned();
+        let source_paragraphs: Vec<String> = self
+            .source
+            .read(cx)
+            .value()
+            .split("\n\n")
+            .map(str::to_owned)
+            .collect();
+        let output_paragraphs: Vec<String> =
+            self.output_text.split("\n\n").map(str::to_owned).collect();
+        let paragraph_count = source_paragraphs.len().max(output_paragraphs.len());
+        let selected = self
+            .aligned_paragraph
+            .min(paragraph_count.saturating_sub(1));
         div()
             .size_full()
             .flex()
@@ -461,37 +567,81 @@ impl Render for TranslationView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(Select::new(&self.from).w(px(115.)))
-                    .child("→")
-                    .child(Select::new(&self.to).w(px(115.)))
-                    .child(Select::new(&self.provider).w(px(150.)))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .child(
-                        Toggle::new("pin-translation")
-                            .label(if zh { "钉住" } else { "Pin" })
-                            .checked(self.pinned)
-                            .on_click(cx.listener(|v, checked, window, cx| {
-                                v.pinned = *checked;
+                        crate::shell::icon_pill(
+                            if self.embedded {
+                                "translation-back"
+                            } else {
+                                "pin-translation"
+                            },
+                            if self.embedded {
+                                gpui_kit::assets::IconName::ArrowLeft
+                            } else {
+                                gpui_kit::assets::IconName::Pin
+                            },
+                            text(if self.embedded {
+                                "back"
+                            } else {
+                                "translation_pin"
+                            }),
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            if v.embedded {
+                                cx.emit(Back);
+                            } else {
+                                v.pinned = !v.pinned;
                                 if v.pinned {
                                     release_pinned_target(window.window_handle(), cx);
                                 }
-                                cx.notify();
-                            })),
+                            }
+                            cx.notify();
+                        })),
                     )
-                    .child(div().flex_1())
-                    .when(self.cancellation.is_some(), |d| {
-                        d.child(
-                            pill(
+                    .child(div().flex_1().text_sm().child(format!(
+                            "{} → {}",
+                            language_label(
+                                self.locale,
+                                self.from
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or("auto")
+                            ),
+                            language_label(
+                                self.locale,
+                                self.to
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or("zh-CN")
+                            )
+                        )))
+                    .child(
+                        crate::shell::icon_pill(
+                            "translation-options",
+                            gpui_kit::assets::IconName::Settings,
+                            text("translation_options"),
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.options_open = !v.options_open;
+                            cx.notify();
+                        })),
+                    )
+                    .when(self.cancellation.is_some(), |v| {
+                        v.child(
+                            crate::shell::icon_pill(
                                 "cancel-translation",
-                                if zh { "取消" } else { "Cancel" },
-                                false,
+                                gpui_kit::assets::IconName::X,
+                                text("cancel"),
                                 p,
                                 cx,
                             )
-                            .tooltip(if zh {
-                                "取消当前翻译"
-                            } else {
-                                "Cancel current translation"
-                            })
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(cancel) = &v.cancellation {
                                     cancel.cancel();
@@ -500,26 +650,96 @@ impl Render for TranslationView {
                             })),
                         )
                     })
+                    .when(self.cancellation.is_none(), |v| {
+                        v.child(
+                            pill("translate", text("translate_again"), false, p, cx).on_click(
+                                cx.listener(|v, _, w, cx| {
+                                    invalidate_window_input(w.window_handle(), cx);
+                                    v.run(None, w, cx);
+                                }),
+                            ),
+                        )
+                    })
                     .child(
-                        pill("translate", translate, true, p, cx).on_click(cx.listener(
-                            |v, _, w, cx| {
-                                invalidate_window_input(w.window_handle(), cx);
-                                v.run(None, w, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        Clipboard::new("copy-translation")
-                            .label(copy)
-                            .value(self.output_text.clone()),
+                        pill("copy-translation", text("copy_translation"), true, p, cx).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    v.output_text.clone(),
+                                ));
+                            }),
+                        ),
                     ),
             )
+            .when(self.options_open, |v| {
+                v.child(
+                    div()
+                        .p_4()
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(text("translation_options"))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(Select::new(&self.from).w(px(160.)))
+                                .child(
+                                    crate::shell::icon_pill(
+                                        "swap-languages",
+                                        gpui_kit::assets::IconName::ArrowLeftRight,
+                                        text("swap_languages"),
+                                        p,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |v, _, w, cx| {
+                                            let source = v
+                                                .from
+                                                .read(cx)
+                                                .selected_value()
+                                                .copied()
+                                                .unwrap_or("auto");
+                                            let target =
+                                                v.to.read(cx)
+                                                    .selected_value()
+                                                    .copied()
+                                                    .unwrap_or("zh-CN");
+                                            let source = if source == "auto" {
+                                                v.actual_languages
+                                                    .as_ref()
+                                                    .map(|(s, _)| s.as_str())
+                                                    .unwrap_or("en")
+                                            } else {
+                                                source
+                                            };
+                                            let source = LANGUAGES
+                                                .iter()
+                                                .copied()
+                                                .find(|s| *s == source && *s != "auto")
+                                                .unwrap_or("en");
+                                            v.from.update(cx, |s, cx| {
+                                                s.set_selected_value(&target, w, cx)
+                                            });
+                                            v.to.update(cx, |s, cx| {
+                                                s.set_selected_value(&source, w, cx)
+                                            });
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(Select::new(&self.to).w(px(160.))),
+                        )
+                        .child(Select::new(&self.provider).w(px(240.))),
+                )
+            })
             .when_some(self.status.clone(), |d, status| {
                 d.child(
                     div()
                         .debug_selector(|| "translation-status".into())
-                        .bg(rgb(0xffede0))
-                        .text_color(rgb(0xb43414))
+                        .bg(rgb(p.peach))
+                        .text_color(rgb(p.peach_ink))
                         .p_2()
                         .child(status),
                 )
@@ -532,7 +752,11 @@ impl Render for TranslationView {
                         .py_1()
                         .text_xs()
                         .text_color(rgb(p.muted))
-                        .child(format!("{source} → {target}")),
+                        .child(format!(
+                            "{} → {}",
+                            language_label(self.locale, &source),
+                            language_label(self.locale, &target)
+                        )),
                 )
             })
             .child(
@@ -540,18 +764,79 @@ impl Render for TranslationView {
                     h_resizable("translation-panels")
                         .child(
                             resizable_panel()
-                                .bg(rgb(0xffffff))
+                                .bg(rgb(p.canvas))
                                 .p_4()
                                 .child(Textarea::new(&self.source).h_full()),
                         )
                         .child(
                             resizable_panel()
-                                .bg(rgb(0xeaf7f6))
+                                .bg(rgb(p.aqua))
                                 .p_4()
                                 .child(Textarea::new(&self.output).readonly(true).h_full()),
                         ),
                 ),
             )
+            .when(paragraph_count > 1, |v| {
+                v.child(
+                    div()
+                        .id("paragraph-alignment")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children((0..paragraph_count).map(|index| {
+                                    Button::new(("paragraph", index))
+                                        .label(format!("¶ {}", index + 1))
+                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                            v.aligned_paragraph = index;
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .p_2()
+                                        .rounded_lg()
+                                        .bg(rgb(p.peach))
+                                        .text_color(rgb(p.peach_ink))
+                                        .child(
+                                            source_paragraphs
+                                                .get(selected)
+                                                .cloned()
+                                                .unwrap_or_default(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .p_2()
+                                        .rounded_lg()
+                                        .bg(rgb(p.peach))
+                                        .text_color(rgb(p.peach_ink))
+                                        .child(
+                                            output_paragraphs
+                                                .get(selected)
+                                                .cloned()
+                                                .unwrap_or_default(),
+                                        ),
+                                ),
+                        ),
+                )
+            })
     }
 }
 
@@ -706,6 +991,136 @@ mod tests {
     use super::*;
     use std::future::Future;
 
+    #[test]
+    fn typed_missing_ocr_languages_selects_localized_installation_help() {
+        let error = anyhow::Error::new(crate::windows_ocr::MissingOcrLanguages)
+            .context("native adapter context");
+        let catalog = vane_core::i18n::Catalog::bundled();
+        for locale in [Locale::English, Locale::Chinese] {
+            assert_eq!(
+                display_error(&error, locale),
+                catalog.text(locale, "ocr_missing_languages")
+            );
+        }
+        assert_ne!(
+            display_error(&anyhow::anyhow!("native adapter context"), Locale::Chinese),
+            catalog.text(Locale::Chinese, "ocr_missing_languages")
+        );
+    }
+
+    #[gpui::test]
+    fn review_vision_retranslate_reuses_image_and_visual_route(cx: &mut gpui::TestAppContext) {
+        use std::io::{Read, Write};
+        use vane_core::config::{ModelProfile, ModelProtocol, ModelRoute, ModelRoutes};
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let db = SettingsDatabase::open(directory.path()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut data = Vec::new();
+                loop {
+                    let mut buf = [0; 4096];
+                    let n = socket.read(&mut buf).unwrap();
+                    if n == 0 {
+                        return requests;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(end) = data.windows(4).position(|v| v == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&data[..end]);
+                        let len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (key, value) = line.split_once(':')?;
+                                key.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap();
+                        if data.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                requests.push(String::from_utf8(data).unwrap());
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Bonjour\"}}]}\n\ndata: [DONE]\n\n";
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+            }
+            requests
+        });
+        db.save_model_profile(&ModelProfile {
+            id: "vision".into(),
+            name: "Vision".into(),
+            protocol: ModelProtocol::OpenAiCompatible,
+            base_url: format!("http://{address}"),
+            default_model: "visual-model".into(),
+            timeout_seconds: 2,
+            temperature: None,
+        })
+        .unwrap();
+        db.save_model_routes(&ModelRoutes {
+            recognition: Some(ModelRoute {
+                profile_id: "vision".into(),
+                model_override: None,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut settings = db.load_application().unwrap();
+        settings.translation.screenshot_mode = ScreenshotTranslationMode::Vision;
+        settings.recognition.image.max_dimension = 32;
+        db.save_application(&settings).unwrap();
+        let path = directory.path().to_path_buf();
+        let (view, visual) = cx.add_window_view(move |window, cx| {
+            TranslationView::new(
+                path,
+                Rc::new(Background::new().unwrap()),
+                Locale::English,
+                window,
+                cx,
+            )
+        });
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.run(
+                    Some(Raster {
+                        width: 100,
+                        height: 2,
+                        rgba: vec![0; 100 * 2 * 4],
+                    }),
+                    window,
+                    cx,
+                )
+            })
+        });
+        visual.run_until_parked();
+        let first = visual.update(|_, cx| view.read(cx).output_text.clone());
+        visual.update(|window, cx| view.update(cx, |view, cx| view.run(None, window, cx)));
+        visual.run_until_parked();
+        let second = visual.update(|_, cx| view.read(cx).output_text.clone());
+        // Release the fixture server even if the bug prevented a second request.
+        drop(std::net::TcpStream::connect(address));
+        let requests = server.join().unwrap();
+        assert_eq!(
+            first, "Bonjour",
+            "first screenshot translation must use the visual slot"
+        );
+        assert_eq!(
+            second, "Bonjour",
+            "retranslate must reuse the screenshot when OCR source is empty"
+        );
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            assert!(request.contains("\"model\":\"visual-model\""));
+            assert!(request.contains("data:image/jpeg;base64,"));
+        }
+    }
+
     fn finish<T: 'static>(task: Task<T>, cx: &gpui::TestAppContext) -> T {
         cx.run_until_parked();
         let mut task = std::pin::pin!(task);
@@ -832,10 +1247,10 @@ mod tests {
             },
             CancellationToken::new(),
             Arc::new(FixedOcr),
-            || Err("credential_missing".to_owned()),
+            || Err(vane_core::llm::LlmError::CredentialMissing),
             &send,
         ));
-        assert_eq!(result.unwrap_err(), "credential_missing");
+        assert_eq!(result.unwrap_err().to_string(), "credential_missing");
         let events: Vec<_> = std::iter::from_fn(|| receive.try_recv().ok()).collect();
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], Event::Source(text) if text == "Captured text"));
@@ -886,13 +1301,13 @@ mod tests {
                 Arc::new(PendingOcr),
                 || {
                     resolved.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err("unconfigured".to_owned())
+                    Err(vane_core::llm::LlmError::Unconfigured)
                 },
                 &send,
             )
             .await
         });
-        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
         assert!(!resolved.load(std::sync::atomic::Ordering::SeqCst));
         assert!(receive.try_recv().is_err());
     }
@@ -940,7 +1355,6 @@ mod tests {
                         format!("http://{address}"),
                         Duration::from_secs(2),
                     )
-                    .map_err(str::to_owned)
                 },
                 &send,
             )
@@ -989,3 +1403,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "translation_review_tests.rs"]
+mod review_tests;

@@ -1,4 +1,5 @@
 //! Independent ephemeral recognition windows; entry point also accepts sanitized editor rasters.
+use crate::windows_credentials::WindowsCredentials;
 use crate::{shell::pill, windows_ocr::active_text_engine};
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Entity, Global, Task, WeakEntity, Window, div,
@@ -78,16 +79,7 @@ pub(crate) fn recognized_type_label(
     locale: Locale,
     kind: vane_core::recognition::RecognizedType,
 ) -> String {
-    use vane_core::recognition::RecognizedType as Kind;
-    let key = match kind {
-        Kind::Text => "type_text",
-        Kind::Table => "preset_table",
-        Kind::Formula => "preset_formula",
-        Kind::Code => "preset_code",
-        Kind::List => "preset_list",
-        Kind::Qr => "preset_qr",
-        Kind::Question => "preset_question",
-    };
+    let key = kind.catalog_key();
     catalog.text(locale, key).into()
 }
 
@@ -385,8 +377,11 @@ pub struct ResultWindow {
     copied: bool,
     detected_type: Option<vane_core::recognition::RecognizedType>,
     profile_override: Option<String>,
+    remote_model: bool,
     source_view: bool,
     source_editor: Entity<EditorState>,
+    question: Entity<gpui_kit::component::input::TextareaState>,
+    reset_question: bool,
     output_revision: u64,
     synced_source: Option<(u64, String)>,
     skip_qr_once: bool,
@@ -485,8 +480,11 @@ impl ResultWindow {
             copied: false,
             detected_type: None,
             profile_override: None,
+            remote_model: false,
             source_view: false,
             source_editor,
+            question: cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx)),
+            reset_question: false,
             output_revision: 0,
             synced_source: None,
             skip_qr_once: false,
@@ -510,7 +508,6 @@ impl ResultWindow {
     ) -> Result<RecognitionMode, ContinueAiUnconfigured> {
         use vane_core::{
             config::SettingsDatabase,
-            credentials::WindowsCredentials,
             llm::service::{ModelService, TaskSlot},
         };
         let Some(path) = cx.try_global::<RecognitionDataDirectory>() else {
@@ -579,6 +576,7 @@ impl ResultWindow {
         self.mode = mode;
         self.merge_lines = false;
         self.skip_qr_once = false;
+        self.reset_question = true;
         self.refresh_cache(cx);
         match self.manager.start(raster, mode) {
             Ok(request) => self.submit(request, cx),
@@ -600,6 +598,17 @@ impl ResultWindow {
                 cx.notify();
             }
         }
+    }
+    fn select_model(&mut self, profile: Option<String>, cx: &mut Context<Self>) {
+        self.profile_override = profile;
+        // A deliberate model selection must bypass the local QR shortcut.
+        self.skip_qr_once = true;
+        let mode = if self.mode == RecognitionMode::Qr {
+            RecognitionMode::Auto
+        } else {
+            self.mode
+        };
+        self.rerun(mode, cx);
     }
     fn submit(&mut self, request: RecognitionRequest, cx: &mut Context<Self>) {
         let skip_qr = std::mem::take(&mut self.skip_qr_once);
@@ -642,7 +651,6 @@ impl ResultWindow {
     fn submit_auto(&mut self, request: RecognitionRequest, skip_qr: bool, cx: &mut Context<Self>) {
         use vane_core::{
             config::SettingsDatabase,
-            credentials::WindowsCredentials,
             llm::{
                 LlmError,
                 service::{ModelService, TaskSlot},
@@ -657,7 +665,17 @@ impl ResultWindow {
             let database = SettingsDatabase::open(&path.0)?;
             let settings = database.load_application()?.recognition;
             let prompt = match mode {
-                RecognitionMode::Preset(kind) => Some(settings.prompt(kind).to_owned()),
+                RecognitionMode::Preset(kind) => {
+                    let mut prompt = settings.prompt(kind).to_owned();
+                    if kind == vane_core::recognition::RecognizedType::Question {
+                        let question = self.question.read(cx).value();
+                        if !self.reset_question && !question.trim().is_empty() {
+                            prompt.push_str("\nUser question: ");
+                            prompt.push_str(&question);
+                        }
+                    }
+                    Some(prompt)
+                }
                 RecognitionMode::Custom(id) => Some(
                     settings
                         .custom
@@ -706,6 +724,11 @@ impl ResultWindow {
         };
         let id = request.id();
         let input_request = self.input_request;
+        self.remote_model = model
+            .as_ref()
+            .ok()
+            .and_then(|m| m.as_ref())
+            .is_some_and(|m| !m.is_local);
         let (send, receive) = async_channel::unbounded();
         let _completion = self.background.dispatch(async move {
             let started = std::time::Instant::now();
@@ -773,6 +796,9 @@ impl ResultWindow {
                     };
                     vane_core::recognition::AutoResult::Model { kind, text }
                 };
+                let produced_by_model =
+                    matches!(&output, vane_core::recognition::AutoResult::Model { .. });
+                let requested_mode = mode;
                 let (text, qr, engine, mode, kind) = match output {
                     vane_core::recognition::AutoResult::Qr(qr) => (
                         qr.iter()
@@ -803,7 +829,7 @@ impl ResultWindow {
                                 .map(|m| m.model.as_str())
                                 .unwrap_or_default()
                         ),
-                        RecognitionMode::Auto,
+                        requested_mode,
                         kind,
                     ),
                 };
@@ -813,6 +839,7 @@ impl ResultWindow {
                         qr,
                         engine,
                         mode,
+                        produced_by_model,
                         elapsed: started.elapsed(),
                     },
                     kind,
@@ -859,7 +886,8 @@ impl ResultWindow {
                     text: String::new(),
                     qr: Vec::new(),
                     engine: "AI".into(),
-                    mode: RecognitionMode::Auto,
+                    mode: self.mode,
+                    produced_by_model: true,
                     elapsed: Default::default(),
                 });
                 output.text.push_str(&delta);
@@ -904,7 +932,11 @@ impl ResultWindow {
     }
     fn display_text(&self) -> String {
         self.output.as_ref().map_or_else(String::new, |o| {
-            postprocess_text(&o.text, self.merge_lines && o.mode == RecognitionMode::Text)
+            if o.mode == RecognitionMode::Text {
+                postprocess_text(&o.text, self.merge_lines)
+            } else {
+                o.text.clone()
+            }
         })
     }
     fn error_message(&self, error: &anyhow::Error) -> String {
@@ -912,8 +944,10 @@ impl ResultWindow {
             self.text("ocr_missing_languages")
         } else if error.is::<ContinueAiUnconfigured>() {
             self.text("continue_ai_unconfigured")
+        } else if let Some(error) = error.downcast_ref::<vane_core::llm::LlmError>() {
+            crate::translation::friendly_error(error.code(), self.locale)
         } else {
-            format!("{}: {error}", self.text("recognition_failed"))
+            self.text("recognition_failed")
         }
     }
 }
@@ -924,6 +958,10 @@ impl Drop for ResultWindow {
 }
 impl Render for ResultWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.reset_question) {
+            self.question
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         let copied_view = cx.entity().downgrade();
         let p = crate::appearance::palette(window, cx);
         let text_label = self.text("extract_text");
@@ -959,10 +997,7 @@ impl Render for ResultWindow {
         let choices = self.preset_choices.clone();
         let profiles = self.profiles.clone();
         let show_model_menu = !matches!(self.mode, RecognitionMode::Text | RecognitionMode::Qr);
-        let show_source_toggle = self
-            .output
-            .as_ref()
-            .is_some_and(|o| o.mode == RecognitionMode::Auto);
+        let show_source_toggle = self.output.as_ref().is_some_and(|o| o.produced_by_model);
         let profile_label = self
             .profile_override
             .as_ref()
@@ -979,8 +1014,7 @@ impl Render for ResultWindow {
                     gpui_kit::component::menu::PopupMenuItem::new(default_label.clone()).on_click(
                         move |_, _, cx| {
                             let _ = view.update(cx, |view, cx| {
-                                view.profile_override = None;
-                                view.rerun(view.mode, cx);
+                                view.select_model(None, cx);
                             });
                         },
                     ),
@@ -993,8 +1027,7 @@ impl Render for ResultWindow {
                             move |_, _, cx| {
                                 let id = id.clone();
                                 let _ = view.update(cx, |view, cx| {
-                                    view.profile_override = Some(id);
-                                    view.rerun(view.mode, cx);
+                                    view.select_model(Some(id), cx);
                                 });
                             },
                         ),
@@ -1023,11 +1056,8 @@ impl Render for ResultWindow {
                 }
                 menu
             });
-        let showing_source = self.source_view
-            && self
-                .output
-                .as_ref()
-                .is_some_and(|o| o.mode == RecognitionMode::Auto);
+        let showing_source =
+            self.source_view && self.output.as_ref().is_some_and(|o| o.produced_by_model);
         let mut reading = div()
             .id("recognition-reading")
             .flex_1()
@@ -1066,7 +1096,7 @@ impl Render for ResultWindow {
                     "no_text"
                 }));
             }
-            if self.source_view && output.mode == RecognitionMode::Auto {
+            if self.source_view && output.produced_by_model {
                 let source = output.text.clone();
                 let language = self.source_language(&source);
                 let sync_key = (self.output_revision, language.clone());
@@ -1085,11 +1115,35 @@ impl Render for ResultWindow {
                         .flex_1()
                         .min_h(px(160.)),
                 );
-            } else if output.mode == RecognitionMode::Auto {
+            } else if output.produced_by_model {
+                use vane_core::recognition::RecognizedType;
+                let code = self.detected_type == Some(RecognizedType::Code);
+                let stage = match self.detected_type {
+                    Some(RecognizedType::Table) => p.sage,
+                    Some(RecognizedType::Formula) => p.ice,
+                    Some(RecognizedType::Code) => 0x141619,
+                    _ => p.surface,
+                };
                 reading = reading.child(
-                    TextView::markdown("recognized-ai", output.text.clone())
-                        .selectable(true)
-                        .on_link_click(|_, _, _, _| {}),
+                    div()
+                        .p_4()
+                        .rounded(px(24.))
+                        .bg(rgb(stage))
+                        .text_color(rgb(if code { 0xf5f3f1 } else { p.ink }))
+                        .when(code, |v| v.font_family("JetBrains Mono"))
+                        .child(
+                            div()
+                                .p_4()
+                                .rounded(px(16.))
+                                .when(self.detected_type == Some(RecognizedType::Table), |v| {
+                                    v.bg(rgb(p.canvas))
+                                })
+                                .child(
+                                    TextView::markdown("recognized-ai", output.text.clone())
+                                        .selectable(true)
+                                        .on_link_click(|_, _, _, _| {}),
+                                ),
+                        ),
                 );
             } else if output.mode == RecognitionMode::Text {
                 let mut escaped = String::new();
@@ -1193,17 +1247,17 @@ impl Render for ResultWindow {
                             .px_3()
                             .py_1()
                             .rounded_full()
-                            .bg(rgb(p.sage))
-                            .text_color(rgb(p.sage_ink))
+                            .bg(rgb(if show_source_toggle && self.remote_model { p.peach } else { p.sage }))
+                            .text_color(rgb(if show_source_toggle { p.peach_ink } else { p.sage_ink }))
                             .text_sm()
                             .child(if let Some(kind) = self.detected_type {
                                 recognized_type_label(&self.catalog, self.locale, kind)
                             } else if self
                                 .output
                                 .as_ref()
-                                .is_some_and(|o| o.mode == RecognitionMode::Auto)
+                                .is_some_and(|o| o.produced_by_model)
                             {
-                                self.text("recognition_ai")
+                                self.text(if self.remote_model { "recognition_ai" } else { "local_keyless" })
                             } else {
                                 self.text("offline")
                             }),
@@ -1235,6 +1289,12 @@ impl Render for ResultWindow {
                     .when(show_model_menu, |v| v.child(model_menu))
                     .child(pin),
             )
+            .when(self.mode == RecognitionMode::Preset(vane_core::recognition::RecognizedType::Question), |v| {
+                v.child(div().px_6().py_2().child(self.text("image_question"))
+                    .child(gpui_kit::component::input::Textarea::new(&self.question).h(px(72.)))
+                    .child(pill("ask-image", self.text("ask_image"), false, p, cx)
+                        .on_click(cx.listener(|v, _, _, cx| v.rerun(v.mode, cx)))))
+            })
             .child(reading)
             .child(
                 div()
@@ -1269,38 +1329,29 @@ impl Render for ResultWindow {
                                 )
                             })
                             .when(!copy_text.is_empty(), |v| {
-                                v.child(
-                                    Clipboard::new("copy-result")
-                                        .label(self.text("copy_result"))
-                                        .value(copy_text)
-                                        .on_copied(move |_, _, cx| {
+                                let text = copy_text.clone();
+                                let label = self.text(if show_source_toggle { "copy_markdown" } else { "copy_result" });
+                                v.child(DropdownButton::new("copy-formats")
+                                    .button(pill("copy-result", label, true, p, cx)
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                                             if let Some(view) = copied_view.upgrade() {
-                                                view.update(cx, |v, cx| {
-                                                    v.copied = true;
-                                                    cx.notify();
-                                                });
+                                                view.update(cx, |v, cx| { v.copied = true; cx.notify(); });
                                             }
-                                        }),
-                                )
-                            })
-                            .when_some(table_tsv, |v, table| {
-                                v.child(
-                                    Clipboard::new("copy-table-tsv")
-                                        .label(self.text("copy_table_tsv"))
-                                        .value(table),
-                                )
-                            })
-                            .when_some(formula, |v, formula| {
-                                v.child(
-                                    Clipboard::new("copy-formula-inline")
-                                        .label(self.text("copy_formula_inline"))
-                                        .value(format!("${formula}$")),
-                                )
-                                .child(
-                                    Clipboard::new("copy-formula-display")
-                                        .label(self.text("copy_formula_display"))
-                                        .value(format!("$${formula}$$")),
-                                )
+                                        }))
+                                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                                        let mut formats = vec![];
+                                        if let Some(table) = &table_tsv { formats.push(("TSV", table.clone())); }
+                                        if let Some(formula) = &formula {
+                                            formats.push(("LaTeX $…$", format!("${formula}$")));
+                                            formats.push(("LaTeX $$…$$", format!("$${formula}$$")));
+                                        }
+                                        for (label, text) in formats {
+                                            menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(label)
+                                                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))));
+                                        }
+                                        menu
+                                    }))
                             }),
                     ),
             )
@@ -1310,6 +1361,28 @@ impl Render for ResultWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn review_copy_preserves_ai_source_indentation(cx: &mut gpui::TestAppContext) {
+        let (view, _) = pending_recognition(cx);
+        let source = "def hello():\n    if True:\n        print('hello')\n\n  - nested item\n";
+        view.update(cx, |view, _| {
+            for mode in [
+                RecognitionMode::Auto,
+                RecognitionMode::Preset(vane_core::recognition::RecognizedType::Code),
+                RecognitionMode::Custom(1),
+            ] {
+                view.output = Some(RecognitionOutput {
+                    text: source.into(),
+                    qr: vec![],
+                    engine: "test".into(),
+                    mode,
+                    produced_by_model: false,
+                    elapsed: std::time::Duration::ZERO,
+                });
+                assert_eq!(view.display_text(), source);
+            }
+        });
+    }
     use gpui_kit::test::TestWindowExt;
     use std::future::Future;
     #[gpui::test]
@@ -1357,6 +1430,7 @@ mod tests {
                     qr: vec![],
                     engine: "controlled worker".into(),
                     mode: RecognitionMode::Text,
+                    produced_by_model: false,
                     elapsed: std::time::Duration::ZERO,
                 }),
                 cx,
@@ -1378,6 +1452,7 @@ mod tests {
                     qr: vec![],
                     engine: "controlled worker".into(),
                     mode: RecognitionMode::Text,
+                    produced_by_model: false,
                     elapsed: std::time::Duration::ZERO,
                 }),
                 cx,
@@ -1428,6 +1503,7 @@ mod tests {
                     qr: vec![],
                     engine: "controlled worker".into(),
                     mode: RecognitionMode::Text,
+                    produced_by_model: false,
                     elapsed: std::time::Duration::ZERO,
                 }),
                 cx,
@@ -1664,6 +1740,7 @@ mod tests {
                     qr: vec![],
                     engine: "test".into(),
                     mode: RecognitionMode::Text,
+                    produced_by_model: false,
                     elapsed: std::time::Duration::ZERO,
                 }),
                 cx,
@@ -1967,3 +2044,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "recognition_review_tests.rs"]
+mod review_tests;

@@ -13,9 +13,16 @@ pub struct AnthropicProvider {
 
 impl AnthropicProvider {
     pub fn new(base_url: impl Into<String>, key: impl Into<String>) -> Self {
+        Self::with_secret(base_url, zeroize::Zeroizing::new(key.into()))
+    }
+
+    pub(crate) fn with_secret(
+        base_url: impl Into<String>,
+        key: zeroize::Zeroizing<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into(),
-            key: zeroize::Zeroizing::new(key.into()),
+            key,
             timeout: std::time::Duration::from_secs(30),
         }
     }
@@ -34,7 +41,7 @@ fn call_error(error: anthropic::CallError) -> LlmError {
             _ => LlmError::InvalidResponse,
         },
         anthropic::CallError::Timeout(_) => LlmError::Timeout,
-        anthropic::CallError::Connection(_) => LlmError::NetworkOrTimeout,
+        anthropic::CallError::Connection(_) => LlmError::Network,
         anthropic::CallError::Request(_) => LlmError::InvalidRequest,
         _ => LlmError::InvalidResponse,
     }
@@ -93,6 +100,9 @@ impl LlmProvider for AnthropicProvider {
             }
             if self.key.is_empty() {
                 return Err(LlmError::CredentialMissing);
+            }
+            if request.response_format != super::LlmResponseFormat::Text {
+                return Err(LlmError::InvalidRequest);
             }
             let url = normalize_base_url(&self.base_url)?;
             if request.model.trim().is_empty() {
@@ -172,11 +182,27 @@ impl LlmProvider for AnthropicProvider {
                 .max_redirects(0)
                 .build()
                 .map_err(|_| LlmError::InvalidRequest)?;
+            if !request.stream {
+                let response = tokio::select! {
+                    _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+                    result = client.messages().create(params) => result.map_err(call_error)?,
+                };
+                let mut output = String::new();
+                for block in response.content {
+                    if let anthropic::types::messages::ContentBlock::Text(text) = block {
+                        output.push_str(&text.text);
+                    }
+                }
+                if output.trim().is_empty() || output.len() > 128 * 1024 {
+                    return Err(LlmError::InvalidResponse);
+                }
+                return Ok(LlmResponse { text: output });
+            }
             let mut stream = tokio::select! { _ = cancel.cancelled() => return Err(LlmError::Cancelled), result = client.messages().create_stream(params) => result.map_err(call_error)? };
             let mut output = String::new();
             let mut finished = false;
             loop {
-                let event = tokio::select! { _ = cancel.cancelled() => return Err(LlmError::Cancelled), result = stream.try_next() => result.map_err(|error| match error { anthropic::error::StreamError::Timeout(_) => LlmError::Timeout, anthropic::error::StreamError::Connection(_) => LlmError::NetworkOrTimeout, _ => LlmError::InvalidResponse })? };
+                let event = tokio::select! { _ = cancel.cancelled() => return Err(LlmError::Cancelled), result = stream.try_next() => result.map_err(|error| match error { anthropic::error::StreamError::Timeout(_) => LlmError::Timeout, anthropic::error::StreamError::Connection(_) => LlmError::Network, _ => LlmError::InvalidResponse })? };
                 let Some(event) = event else { break };
                 match event {
                     MessageStreamEvent::ContentBlockDelta(event) => {

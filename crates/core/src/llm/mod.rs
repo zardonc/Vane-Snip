@@ -3,8 +3,8 @@ pub mod anthropic;
 pub mod gemini;
 pub mod openai_compatible;
 pub mod probe;
-#[cfg(windows)]
 pub mod service;
+pub mod thinking;
 
 use std::{fmt, future::Future, pin::Pin};
 
@@ -20,7 +20,7 @@ fn shared_http_client() -> Result<reqwest::Client, LlmError> {
                 .map_err(|_| ())
         })
         .clone()
-        .map_err(|_| LlmError::NetworkOrTimeout)
+        .map_err(|_| LlmError::Network)
 }
 pub use tokio_util::sync::CancellationToken;
 
@@ -28,7 +28,6 @@ pub use tokio_util::sync::CancellationToken;
 pub enum LlmRole {
     System,
     User,
-    #[allow(dead_code)]
     Assistant,
 }
 
@@ -108,9 +107,11 @@ pub enum LlmError {
     AuthFailed,
     QuotaOrRateLimited,
     Timeout,
-    NetworkOrTimeout,
+    Network,
     InvalidResponse,
     Cancelled,
+    ServiceUnavailable,
+    DeepLChineseScriptUnsupported,
 }
 
 impl LlmError {
@@ -123,9 +124,11 @@ impl LlmError {
             Self::AuthFailed => "auth_failed",
             Self::QuotaOrRateLimited => "quota_or_rate_limited",
             Self::Timeout => "timeout",
-            Self::NetworkOrTimeout => "network_error",
+            Self::Network => "network_error",
             Self::InvalidResponse => "invalid_response",
             Self::Cancelled => "cancelled",
+            Self::ServiceUnavailable => "service_unavailable",
+            Self::DeepLChineseScriptUnsupported => "deepl_chinese_script_unsupported",
         }
     }
 }
@@ -147,4 +150,47 @@ pub trait LlmProvider: Send + Sync {
         cancel: CancellationToken,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> LlmFuture<'a>;
+}
+
+/// Provider-independent streamed text with bounded reasoning-prefix handling.
+pub async fn complete_visible(
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+    cancel: CancellationToken,
+    emit: &mut (dyn FnMut(&str) + Send),
+) -> Result<String, LlmError> {
+    let mut filter = thinking::ThinkStripper::new();
+    let mut text = String::new();
+    let mut failure = None;
+    let mut received = false;
+    let response = provider
+        .complete(request, cancel, &mut |part| {
+            received = true;
+            match filter.push(part) {
+                Ok(delta) => {
+                    text.push_str(&delta);
+                    emit(&delta);
+                }
+                Err(error) => {
+                    failure = Some(error);
+                }
+            }
+        })
+        .await?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    // Also accept a non-streaming provider that returns only its final response.
+    if !received {
+        let delta = filter.push(&response.text)?;
+        text.push_str(&delta);
+        emit(&delta);
+    }
+    let delta = filter.finish()?;
+    text.push_str(&delta);
+    emit(&delta);
+    if text.trim().is_empty() {
+        return Err(LlmError::InvalidResponse);
+    }
+    Ok(text)
 }

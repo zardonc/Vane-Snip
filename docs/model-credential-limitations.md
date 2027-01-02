@@ -2,7 +2,7 @@
 
 ## Application-owned key zeroization
 
-The model key input uses `SecretInput` backed by `SecretBuffer`, a fixed-capacity
+The model and DeepL key inputs use `SecretInput` backed by `SecretBuffer`, a fixed-capacity
 (4,096-byte) `Zeroizing<Vec<u8>>` buffer with no reallocation and no edit/undo
 history. The input replaces erased bytes immediately with zeroes, wipes the full
 backing buffer on `clear()` and `Drop`, disables copy/cut to the clipboard,
@@ -11,14 +11,25 @@ accessibility label, disables autocorrect/autocapitalize/suggestions via
 `TextInputConfiguration`, and returns only masked `'•'` characters from
 `EntityInputHandler::text_for_range`.
 
-The input buffer is cleared when switching or adding profiles, deleting the
+The model input buffer is cleared when switching or adding profiles, deleting the
 currently edited profile, saving or clearing a key, leaving the Models settings
 page, hiding the window (including capture-triggered hide and visibility
-transitions), or closing the window. Saving a key passes the buffer slice
+transitions), or closing the window. Saving a model key passes the buffer slice
 directly to Windows DPAPI (`CryptProtectData`) without an intermediate heap
 `String` copy. Decrypted DPAPI output buffers are zeroized before `LocalFree`,
 and credential values returned by `WindowsCredentials::read` and stored inside
 the three LLM provider structs are wrapped in `zeroize::Zeroizing`.
+
+The DeepL input is cleared on save, clear, leaving Models, hiding, and closing
+the window. Its save buffer and decrypted model/DeepL string handoffs remain
+inside `Zeroizing` owners, including validation failures before transport.
+
+The Windows adapter lives in `crates/app/src/windows_credentials.rs`; the core
+defines only `SecretStore` and credential status. DPAPI persistence tests run
+with the app adapter. Core model-resolution wire tests inject an in-memory
+secret store, and the native result-workspace tests exercise the real Windows
+composition root with a keyless loopback profile. Local compatible profiles
+without a saved key are labeled local/keyless, rather than missing a key.
 
 Maximum key length in the UI input is 4,096 bytes (while
 `WindowsCredentials::write` accepts up to 16,384 bytes).
@@ -47,14 +58,17 @@ application control:
 
 ## Vision probe limitations
 
-The vision check sends the deterministic 64 by 32 OK fixture and a second image
-drawn uniformly from 63 two-letter challenges. A fixed response can pass one
-challenge in 63, and a model may answer using other shortcuts; passing is not
-proof of visual capability. The challenge space is intentionally small enough
-to keep the rendered letters legible and is not an authentication mechanism.
+The vision check sends one deterministic 64 by 32 OK fixture, supporting
+single-image visual models. A model returning a fixed OK response can pass;
+the check establishes request compatibility and expected response handling,
+not proof that the model used visual understanding.
 
-The four-adapter integration test uses a loopback transport substitution for
+The four-adapter core integration test uses a loopback transport substitution for
 the three official protocols because saved official profiles require HTTPS.
 The compatible protocol test uses the normal saved-profile resolution and
 production provider transport to a permitted HTTP loopback endpoint. No live
 official service or public certificate chain is exercised by that test.
+
+OpenAI and Gemini support JSON response format; Anthropic rejects an unsupported
+JSON-format request explicitly. All adapters honor non-streaming requests;
+language detection can use thinking-capable models without a 20-token cap.

@@ -64,23 +64,18 @@ pub struct Shell {
     active: Option<SharedCapture>,
     pub(crate) error: Option<String>,
     pub(crate) directory_error: Option<anyhow::Error>,
-    pub(crate) model_draft: Option<vane_core::config::ModelProfile>,
-    pub(crate) model_timeout_text: String,
-    pub(crate) model_temperature_text: String,
-    pub(crate) model_key_input: gpui::Entity<crate::secret_input::SecretInput>,
-    pub(crate) deepl_key_input: gpui::Entity<gpui_kit::component::input::InputState>,
+
+    pub(crate) models: crate::models_settings::ModelSettingsState,
     translation_view: Option<gpui::Entity<crate::translation::TranslationView>>,
     pub(crate) settings_state: gpui::Entity<gpui_kit::component::setting::SettingsState>,
     settings_page_ix: usize,
     _settings_state_obs: Subscription,
     _visibility: Subscription,
-    pub(crate) model_notice: Option<String>,
-    pub(crate) model_probe_notice: Option<String>,
+
     pub(crate) recognition_notice: Option<String>,
     pub(crate) recognition_name_drafts: std::collections::HashMap<u64, String>,
     pub(crate) last_recognition_preset_id: u64,
-    pub(crate) model_probe_generation: u64,
-    pub(crate) model_probe_cancel: Option<tokio_util::sync::CancellationToken>,
+
     _appearance: Subscription,
     _startup: Task<()>,
     body_font: String,
@@ -91,7 +86,7 @@ impl Shell {
     pub fn new(mut services: ShellServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services
             .tray
-            .initialize_bindings(services.settings.current());
+            .initialize_bindings(&services.settings.current());
         let focus = cx.focus_handle();
         let result = services.background.dispatch(async { "worker_ready" });
         #[cfg(test)]
@@ -121,7 +116,7 @@ impl Shell {
                 if view.settings_page_ix == crate::settings_center::MODELS_PAGE_IX
                     && page_ix != crate::settings_center::MODELS_PAGE_IX
                 {
-                    crate::models_settings::reset_key_input(view, window, cx);
+                    crate::models_settings::reset_all_key_inputs(view, window, cx);
                 }
                 view.settings_page_ix = page_ix;
             });
@@ -129,14 +124,14 @@ impl Shell {
         let _visibility = window.observe_window_visibility(move |visibility, window, cx| {
             if visibility == gpui::WindowVisibility::Hidden {
                 let _ = hide_view.update(cx, |view, cx| {
-                    crate::models_settings::reset_key_input(view, window, cx);
+                    crate::models_settings::reset_all_key_inputs(view, window, cx);
                 });
             }
         });
         let close_view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = close_view.update(cx, |view, cx| {
-                crate::models_settings::reset_key_input(view, window, cx)
+                crate::models_settings::reset_all_key_inputs(view, window, cx)
             });
             native::hide(window);
             false
@@ -190,8 +185,19 @@ impl Shell {
                 .to_string()
         };
         let model_key_input = crate::models_settings::key_input(window, cx);
-        let deepl_key_input =
-            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).masked(true));
+        let deepl_key_input = cx.new(|cx| {
+            let mut input = crate::secret_input::SecretInput::new(cx);
+            input.set_aria_label(
+                Catalog::global().text(
+                    services
+                        .preferences
+                        .language
+                        .resolve(&sys_locale::get_locale().unwrap_or_else(|| "en".into())),
+                    "deepl_key",
+                ),
+            );
+            input
+        });
         let view = Self {
             theme: services.preferences.theme,
             language: services.preferences.language,
@@ -202,23 +208,25 @@ impl Shell {
             settings: services.settings,
             error: services.tray.hotkey_error.clone(),
             directory_error: None,
-            model_draft: None,
-            model_timeout_text: "30".into(),
-            model_temperature_text: String::new(),
-            model_key_input,
-            deepl_key_input,
+            models: crate::models_settings::ModelSettingsState {
+                model_draft: None,
+                model_timeout_text: "30".into(),
+                model_temperature_text: String::new(),
+                model_key_input,
+                deepl_key_input,
+                model_notice: None,
+                model_probe_notice: None,
+                model_probe_generation: 0,
+                model_probe_cancel: None,
+            },
             translation_view: None,
             settings_state,
             settings_page_ix: 0,
             _settings_state_obs,
             _visibility,
-            model_notice: None,
-            model_probe_notice: None,
             recognition_notice: None,
             recognition_name_drafts: Default::default(),
             last_recognition_preset_id: 0,
-            model_probe_generation: 0,
-            model_probe_cancel: None,
             tray: services.tray,
             recording: None,
             settings_pinned: false,
@@ -344,7 +352,7 @@ impl Shell {
         let cursor = crate::window_capture::cursor().ok();
         self.restore_after_capture = !self.settings_pinned && native::is_visible(window);
         if !self.settings_pinned {
-            crate::models_settings::reset_key_input(self, window, cx);
+            crate::models_settings::reset_all_key_inputs(self, window, cx);
             native::hide(window);
         }
         self.capture_pending = true;
@@ -594,28 +602,9 @@ impl Render for Shell {
         if let Some(view) = self.translation_view.clone() {
             return div()
                 .size_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div().h(px(48.)).px_4().flex().items_center().child(
-                        pill(
-                            "translation-back",
-                            if self.locale() == Locale::Chinese {
-                                "返回"
-                            } else {
-                                "Back"
-                            },
-                            false,
-                            p,
-                            cx,
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.translation_view = None;
-                            cx.notify();
-                        })),
-                    ),
-                )
-                .child(div().flex_1().min_h_0().child(view))
+                .bg(rgb(p.canvas))
+                .text_color(rgb(p.ink))
+                .child(view)
                 .into_any_element();
         }
         let actions = vec![
@@ -623,11 +612,7 @@ impl Render for Shell {
                 .child(
                     pill(
                         "open-translation",
-                        if self.locale() == Locale::Chinese {
-                            "文本翻译"
-                        } else {
-                            "Text translation"
-                        },
+                        self.text("models_text_translation"),
                         false,
                         p,
                         cx,
@@ -636,11 +621,18 @@ impl Render for Shell {
                         let directory = v.settings.database().directory().to_path_buf();
                         let background = v.background.clone();
                         let locale = v.locale();
-                        v.translation_view = Some(cx.new(|cx| {
+                        let translation = cx.new(|cx| {
                             crate::translation::TranslationView::new(
                                 directory, background, locale, window, cx,
                             )
-                        }));
+                        });
+                        translation.update(cx, |view, _| view.embedded = true);
+                        cx.subscribe(&translation, |view, _, _: &crate::translation::Back, cx| {
+                            view.translation_view = None;
+                            cx.notify();
+                        })
+                        .detach();
+                        v.translation_view = Some(translation);
                         cx.notify();
                     })),
                 )

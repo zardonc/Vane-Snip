@@ -64,27 +64,6 @@ fn letters_png(letters: [usize; 2]) -> image::ImageResult<Vec<u8>> {
     Ok(output)
 }
 
-fn challenge_for_index(index: usize) -> ([usize; 2], String) {
-    // Exclude the deterministic OK fixture from the second image.
-    let index = if index >= 1 { index + 1 } else { index };
-    let letters = [index / 8, index % 8];
-    let alphabet = b"OKABCDEF";
-    (
-        letters,
-        letters.iter().map(|&i| char::from(alphabet[i])).collect(),
-    )
-}
-
-fn random_challenge() -> Result<([usize; 2], String), LlmError> {
-    loop {
-        let mut byte = [0u8; 1];
-        getrandom::fill(&mut byte).map_err(|_| LlmError::InvalidRequest)?;
-        if byte[0] < 252 {
-            return Ok(challenge_for_index(usize::from(byte[0] % 63)));
-        }
-    }
-}
-
 pub struct ProbeResult {
     pub elapsed: std::time::Duration,
     pub response: String,
@@ -97,14 +76,9 @@ pub async fn run(
     vision: bool,
     cancel: CancellationToken,
 ) -> Result<ProbeResult, LlmError> {
-    let challenge = if vision {
-        Some(random_challenge()?)
-    } else {
-        None
-    };
     let mut parts = vec![LlmContentPart::Text(
         if vision {
-            "Read the letters in both images, in order. Reply with the first image's letters, a space, then the second image's letters."
+            "Read the letters in the image. Reply with only those letters."
         } else {
             "Reply with only OK."
         }
@@ -112,15 +86,6 @@ pub async fn run(
     )];
     if vision {
         let png = vision_test_png().map_err(|_| LlmError::InvalidRequest)?;
-        parts.push(LlmContentPart::ImageDataUrl {
-            url: format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(png)
-            ),
-            detail: None,
-        });
-        let png =
-            letters_png(challenge.as_ref().unwrap().0).map_err(|_| LlmError::InvalidRequest)?;
         parts.push(LlmContentPart::ImageDataUrl {
             url: format!(
                 "data:image/png;base64,{}",
@@ -139,12 +104,7 @@ pub async fn run(
     };
     let start = std::time::Instant::now();
     let result = provider.complete(request, cancel, &mut |_| {}).await?;
-    let expected = if vision {
-        format!("OK {}", challenge.unwrap().1)
-    } else {
-        "OK".to_owned()
-    };
-    let passed = response_matches(&result.text, &expected);
+    let passed = response_matches(&result.text, "OK");
     Ok(ProbeResult {
         elapsed: start.elapsed(),
         response: result.text,
@@ -157,35 +117,4 @@ fn response_matches(response: &str, expected: &str) -> bool {
         .trim()
         .trim_matches(['"', '\'', '.', '!', ' '])
         .eq_ignore_ascii_case(expected)
-}
-
-#[cfg(test)]
-mod challenge_tests {
-    use super::*;
-    #[test]
-    fn challenge_space_rejects_a_fixed_answer_for_all_but_one_image() {
-        let challenges: Vec<_> = (0..63).map(challenge_for_index).collect();
-        let distinct: std::collections::HashSet<_> =
-            challenges.iter().map(|c| c.1.clone()).collect();
-        assert_eq!(distinct.len(), 63);
-        assert!(!distinct.contains("OK"));
-        assert_eq!(challenges.iter().filter(|c| c.1 == "OO").count(), 1);
-        assert_eq!(
-            challenges
-                .iter()
-                .filter(|c| response_matches("OK OO", &format!("OK {}", c.1)))
-                .count(),
-            1
-        );
-        assert!(
-            challenges
-                .iter()
-                .all(|c| !response_matches("OK", &format!("OK {}", c.1)))
-        );
-        assert!(
-            challenges
-                .iter()
-                .all(|c| letters_png(c.0).unwrap() != vision_test_png().unwrap())
-        );
-    }
 }

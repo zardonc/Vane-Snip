@@ -15,11 +15,7 @@ fn localized(catalog: &Catalog, locale: Locale, key: &'static str) -> String {
 }
 
 fn current(view: &Shell) -> RecognitionSettings {
-    view.settings
-        .database()
-        .load_application()
-        .map(|s| s.recognition)
-        .unwrap_or_default()
+    view.settings.current().recognition
 }
 
 fn update(
@@ -31,7 +27,9 @@ fn update(
     change(&mut settings);
     let result = view.settings.save_recognition(settings);
     let ok = result.is_ok();
-    view.recognition_notice = result.err().map(|e| e.to_string());
+    view.recognition_notice = result
+        .err()
+        .map(|e| Catalog::global().configuration_error(view.locale(), &e.to_string()));
     if ok {
         crate::recognition::notify_settings_changed(cx);
     }
@@ -105,6 +103,7 @@ pub(crate) fn parse_image_setting(
 fn key(action: &DefaultRecognition) -> String {
     match action {
         DefaultRecognition::Auto => "auto".into(),
+        DefaultRecognition::OfflineText => "offline".into(),
         DefaultRecognition::LastUsed => "last".into(),
         DefaultRecognition::Builtin(kind) => format!("builtin:{kind:?}"),
         DefaultRecognition::Custom(id) => format!("custom:{id}"),
@@ -126,6 +125,10 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
         (RecognizedType::Question, "preset_question"),
     ];
     let mut options = vec![
+        (
+            "offline".into(),
+            localized(&catalog, locale, "extract_text").into(),
+        ),
         (
             "auto".into(),
             localized(&catalog, locale, "recognition_auto").into(),
@@ -164,6 +167,8 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
                         |settings| {
                             let choice = if value == "auto" {
                                 Some(DefaultRecognition::Auto)
+                            } else if value == "offline" {
+                                Some(DefaultRecognition::OfflineText)
                             } else if value == "last" {
                                 Some(DefaultRecognition::LastUsed)
                             } else {
@@ -192,7 +197,11 @@ pub(crate) fn page(view: &mut Shell, window: &mut Window, cx: &mut Context<Shell
 
     let restore_label = localized(&catalog, locale, "recognition_restore_default");
     let mut builtins = Vec::new();
-    for (index, (kind, text_key)) in kinds.into_iter().enumerate() {
+    for (index, (kind, text_key)) in kinds
+        .into_iter()
+        .filter(|(kind, _)| *kind != RecognizedType::Qr)
+        .enumerate()
+    {
         let get = cx.weak_entity();
         let set = cx.weak_entity();
         builtins.push(

@@ -41,6 +41,11 @@ fn updating_other_settings_preserves_recognition_changes_from_another_window() {
     let mut recognition = second.current().recognition.clone();
     recognition.set_prompt(RecognizedType::Text, "Keep this edit".into());
     second.save_recognition(recognition).unwrap();
+    assert_eq!(
+        first.current().recognition.prompt(RecognizedType::Text),
+        "Keep this edit",
+        "all settings consumers must see the latest committed snapshot"
+    );
     first.save_directory(dir.path().to_owned()).unwrap();
     let saved = SettingsDatabase::open(dir.path())
         .unwrap()

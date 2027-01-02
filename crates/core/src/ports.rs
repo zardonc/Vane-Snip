@@ -1,6 +1,7 @@
 //! Host adapters implement these boundaries; they are not feature implementations.
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct Raster {
     pub width: u32,
     pub height: u32,

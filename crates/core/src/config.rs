@@ -102,17 +102,51 @@ pub struct ModelRoutes {
 }
 
 impl ModelRoutes {
+    pub fn route(&self, slot: crate::llm::service::TaskSlot) -> Option<&ModelRoute> {
+        use crate::llm::service::TaskSlot;
+        match slot {
+            TaskSlot::Translation => self.translation.as_ref(),
+            TaskSlot::Recognition => self.recognition.as_ref(),
+            TaskSlot::Question => self.question.as_ref(),
+        }
+    }
+    pub fn route_mut(&mut self, slot: crate::llm::service::TaskSlot) -> &mut Option<ModelRoute> {
+        use crate::llm::service::TaskSlot;
+        match slot {
+            TaskSlot::Translation => &mut self.translation,
+            TaskSlot::Recognition => &mut self.recognition,
+            TaskSlot::Question => &mut self.question,
+        }
+    }
     pub fn question_route(&self) -> Option<&ModelRoute> {
         self.question.as_ref().or(self.recognition.as_ref())
     }
 }
 
-pub struct SettingsDatabase {
+struct DatabaseState {
     connection: Connection,
+    application: Option<(i64, crate::settings::ApplicationSettings)>,
+}
+#[derive(Clone)]
+pub struct SettingsDatabase {
+    state: std::sync::Arc<std::sync::Mutex<DatabaseState>>,
     directory: PathBuf,
 }
 impl SettingsDatabase {
     pub fn open(directory: &Path) -> anyhow::Result<Self> {
+        use std::sync::{Arc, Mutex, OnceLock, Weak};
+        static OPEN: OnceLock<
+            Mutex<std::collections::BTreeMap<PathBuf, Weak<Mutex<DatabaseState>>>>,
+        > = OnceLock::new();
+        let directory = directory.canonicalize()?;
+        let mut open = OPEN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        open.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(state) = open.get(&directory).and_then(Weak::upgrade) {
+            return Ok(Self { state, directory });
+        }
         let mut connection = Connection::open(directory.join("settings.sqlite3"))?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -145,17 +179,20 @@ impl SettingsDatabase {
             transaction.pragma_update(None, "user_version", 4)?;
             transaction.commit()?;
         }
-        Ok(Self {
+        let state = Arc::new(Mutex::new(DatabaseState {
             connection,
-            directory: directory.to_path_buf(),
-        })
+            application: None,
+        }));
+        open.insert(directory.clone(), Arc::downgrade(&state));
+        Ok(Self { state, directory })
     }
     pub fn directory(&self) -> &Path {
         &self.directory
     }
     pub fn load(&self) -> anyhow::Result<Preferences> {
-        let json: Option<String> = self
-            .connection
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
+        let json: Option<String> = connection
             .query_row("SELECT value FROM preferences WHERE id = 1", [], |row| {
                 row.get(0)
             })
@@ -166,11 +203,22 @@ impl SettingsDatabase {
         }
     }
     pub fn save(&self, preferences: &Preferences) -> anyhow::Result<()> {
-        self.connection.execute("INSERT INTO preferences(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(preferences)?])?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
+        connection.execute("INSERT INTO preferences(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(preferences)?])?;
         Ok(())
     }
     pub fn load_application(&self) -> anyhow::Result<crate::settings::ApplicationSettings> {
-        let json: Option<String> = self
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let version: i64 = state
+            .connection
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        if let Some((cached_version, settings)) = &state.application
+            && *cached_version == version
+        {
+            return Ok(settings.clone());
+        }
+        let json: Option<String> = state
             .connection
             .query_row(
                 "SELECT value FROM application_settings WHERE id = 1",
@@ -178,29 +226,64 @@ impl SettingsDatabase {
                 |row| row.get(0),
             )
             .optional()?;
-        match json {
-            Some(json) => Ok(serde_json::from_str(&json).context("capture settings are damaged")?),
-            None => Ok(crate::settings::ApplicationSettings::default()),
-        }
+        let settings = json
+            .map(|json| serde_json::from_str(&json).context("capture settings are damaged"))
+            .transpose()?
+            .unwrap_or_default();
+        state.application = Some((version, settings));
+        Ok(state.application.as_ref().unwrap().1.clone())
+    }
+    /// Read-modify-write one application section without losing a concurrent edit.
+    pub fn update_application(
+        &self,
+        change: impl FnOnce(&mut crate::settings::ApplicationSettings) -> anyhow::Result<()>,
+    ) -> anyhow::Result<crate::settings::ApplicationSettings> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let transaction = state
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let json: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM application_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut settings = json
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default();
+        change(&mut settings)?;
+        transaction.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&settings)?])?;
+        transaction.commit()?;
+        let version = state
+            .connection
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        state.application = Some((version, settings.clone()));
+        Ok(settings)
     }
     pub fn save_application(
         &self,
         settings: &crate::settings::ApplicationSettings,
     ) -> anyhow::Result<()> {
-        self.connection.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(settings)?])?;
+        self.update_application(|next| {
+            *next = settings.clone();
+            Ok(())
+        })?;
         Ok(())
     }
-
     pub fn model_profiles(&self) -> anyhow::Result<Vec<ModelProfile>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT value FROM model_profiles ORDER BY id")?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
+        let mut statement = connection.prepare("SELECT value FROM model_profiles ORDER BY id")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         rows.map(|row| serde_json::from_str(&row?).context("model profile is damaged"))
             .collect()
     }
 
     pub fn save_model_profile(&self, profile: &ModelProfile) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
         if profile.id.is_empty()
             || profile.id.len() > 64
             || !profile
@@ -246,13 +329,15 @@ impl SettingsDatabase {
                 "Anthropic base URL cannot end with empty path segments such as '//' or '//v1'; remove the extra slash"
             );
         }
-        self.connection.execute("INSERT INTO model_profiles(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rusqlite::params![profile.id, serde_json::to_string(profile)?])?;
+        connection.execute("INSERT INTO model_profiles(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rusqlite::params![profile.id, serde_json::to_string(profile)?])?;
         Ok(())
     }
 
     pub fn delete_model_profile(&self, id: &str) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
         let transaction = rusqlite::Transaction::new_unchecked(
-            &self.connection,
+            connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let routes = read_model_routes(&transaction)?;
@@ -269,12 +354,16 @@ impl SettingsDatabase {
     }
 
     pub fn model_routes(&self) -> anyhow::Result<ModelRoutes> {
-        read_model_routes(&self.connection)
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
+        read_model_routes(connection)
     }
 
     pub fn save_model_routes(&self, routes: &ModelRoutes) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let connection = &mut state.connection;
         let transaction = rusqlite::Transaction::new_unchecked(
-            &self.connection,
+            connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
         for route in [&routes.translation, &routes.recognition, &routes.question]
@@ -299,6 +388,50 @@ impl SettingsDatabase {
         }
         transaction.execute("INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(routes)?])?;
         transaction.commit()?;
+        Ok(())
+    }
+    /// Slot one selects its backend and model binding in the same commit.
+    pub fn select_translation_route(
+        &self,
+        channel: crate::settings::TranslationChannel,
+        profile: Option<&str>,
+    ) -> anyhow::Result<()> {
+        use crate::settings::TranslationChannel;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let transaction = state
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if channel == TranslationChannel::Model {
+            let profile =
+                profile.ok_or_else(|| anyhow::anyhow!("model route requires a profile"))?;
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_profiles WHERE id=?1)",
+                [profile],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "model route references a missing profile");
+            let mut routes = read_model_routes(&transaction)?;
+            routes.translation = Some(ModelRoute {
+                profile_id: profile.into(),
+                model_override: None,
+            });
+            transaction.execute("INSERT INTO model_routes(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&routes)?])?;
+        }
+        let json: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM application_settings WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut settings: crate::settings::ApplicationSettings = json
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?
+            .unwrap_or_default();
+        settings.translation.channel = channel;
+        transaction.execute("INSERT INTO application_settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value", [serde_json::to_string(&settings)?])?;
+        transaction.commit()?;
+        state.application = None;
         Ok(())
     }
 }

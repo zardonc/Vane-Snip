@@ -946,11 +946,7 @@ impl Render for Overlay {
                 let text_label = self.text("extract_text");
                 let qr_label = self.text("decode_qr");
                 let auto_label = self.text("recognition_auto");
-                let translate_label = if self.locale == Locale::Chinese {
-                    "截图翻译"
-                } else {
-                    "Translate screenshot"
-                };
+                let translate_label = self.text("key_translate");
                 let choices = self.preset_choices.clone();
                 let choice_view = cx.weak_entity();
                 let menu = div()
@@ -998,7 +994,10 @@ impl Render for Overlay {
                                                 }),
                                             );
                                         }
-                                        menu.menu(translate_label, Box::new(TranslateScreenshot))
+                                        menu.menu(
+                                            translate_label.clone(),
+                                            Box::new(TranslateScreenshot),
+                                        )
                                     },
                                 ),
                         ),

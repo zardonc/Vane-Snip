@@ -1,10 +1,38 @@
-# Offline recognition entry point (issue #5)
+# Recognition and translation integration
 
 For an already-acquired raster, call `crate::recognition::recognize(raster, mode, background, locale, cx)` and
 await its `gpui::Task<anyhow::Result<()>>`. `mode` is
-`vane_core::recognition::RecognitionMode::{Text, Qr}`. `raster` is
+`vane_core::recognition::RecognitionMode::{Text, Qr, Auto, Preset, Custom}`. `raster` is
 `vane_core::ports::Raster` at original physical resolution. Editor callers must
 provide the irreversibly sanitized output, not an unsanitized source image.
+
+Set `RecognitionDataDirectory` and `translation::TranslationDirectory` to the
+application data directory before opening these workspaces. Database handles for
+that canonical directory share one synchronized connection and application
+snapshot. `SettingsService` owns section updates; transactions preserve edits
+from other windows, and SQLite data-version changes invalidate externally
+modified snapshots. Pixels and recognition results never enter this store.
+
+`Text` is Windows offline OCR; `Qr` is local dual-channel decoding. `Auto` tries
+QR first, then the recognition model, falling back to offline OCR only when no
+model is configured. `Preset` and `Custom` are explicit AI requests. Question
+and custom modes use slot three (which follows slot two when unset); questions
+are entered in the result window and remain transient. Selecting a temporary
+model deliberately bypasses the QR shortcut without changing saved routes.
+`RecognitionOutput.produced_by_model` records provenance independently of its
+actual request `mode`. Local model badges and remote upload badges are distinct.
+
+Slot one selects Google, Microsoft, DeepL Free/Pro, or a saved model profile.
+Its channel and model binding are committed together. Text and OCR translation
+use slot one; direct image translation uses visual slot two and its saved image
+encoding limits. Both visual paths upload a bounded white-matted JPEG.
+`ScreenshotTranslation::run_with` owns the shared OCR/translation workflow:
+source text is emitted before provider resolution, and cancellation and native
+OCR errors retain their types. Retranslating a visual result retains its image.
+
+Core `SecretStore` is the credential port. Windows DPAPI, capability filesystem
+checks and the separate DeepL namespace are composed in the application layer.
+`ModelService` and the core translation policies do not depend on Windows APIs.
 
 The result registry initializes lazily. It refreshes the newest unpinned result
 window; pinned windows retain their own image until close. A queued startup

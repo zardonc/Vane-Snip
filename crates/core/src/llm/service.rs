@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     config::{ModelProfile, ModelProtocol, SettingsDatabase},
-    credentials::WindowsCredentials,
+    credentials::SecretStore,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,16 +19,17 @@ pub enum TaskSlot {
 pub struct ResolvedModel {
     pub model: String,
     pub temperature: Option<f32>,
+    pub is_local: bool,
     pub provider: Box<dyn LlmProvider>,
 }
 
 pub struct ModelService<'a> {
     database: &'a SettingsDatabase,
-    credentials: &'a WindowsCredentials,
+    credentials: &'a dyn SecretStore,
 }
 
 impl<'a> ModelService<'a> {
-    pub fn new(database: &'a SettingsDatabase, credentials: &'a WindowsCredentials) -> Self {
+    pub fn new(database: &'a SettingsDatabase, credentials: &'a dyn SecretStore) -> Self {
         Self {
             database,
             credentials,
@@ -42,7 +43,7 @@ impl<'a> ModelService<'a> {
     fn resolve_slot_with_factory(
         &self,
         slot: TaskSlot,
-        make_provider: impl FnOnce(&ModelProfile, String) -> Box<dyn LlmProvider>,
+        make_provider: impl FnOnce(&ModelProfile, zeroize::Zeroizing<String>) -> Box<dyn LlmProvider>,
     ) -> Result<ResolvedModel, LlmError> {
         let routes = self
             .database
@@ -73,7 +74,7 @@ impl<'a> ModelService<'a> {
         &self,
         profile_id: &str,
         model_override: Option<&str>,
-        make_provider: impl FnOnce(&ModelProfile, String) -> Box<dyn LlmProvider>,
+        make_provider: impl FnOnce(&ModelProfile, zeroize::Zeroizing<String>) -> Box<dyn LlmProvider>,
     ) -> Result<ResolvedModel, LlmError> {
         let profile = self
             .database
@@ -92,12 +93,10 @@ impl<'a> ModelService<'a> {
         {
             return Err(LlmError::CredentialMissing);
         }
-        let key = match secret.as_ref() {
-            Some(value) => std::str::from_utf8(value)
-                .map_err(|_| LlmError::CredentialUnreadable)?
-                .to_owned(),
-            None => String::new(),
-        };
+        let mut key = zeroize::Zeroizing::new(String::new());
+        if let Some(value) = secret.as_ref() {
+            key.push_str(std::str::from_utf8(value).map_err(|_| LlmError::CredentialUnreadable)?);
+        }
         drop(secret);
         let provider = make_provider(&profile, key);
         Ok(ResolvedModel {
@@ -105,43 +104,70 @@ impl<'a> ModelService<'a> {
                 .map(str::to_owned)
                 .unwrap_or(profile.default_model),
             temperature: profile.temperature,
+            is_local: profile.protocol == ModelProtocol::OpenAiCompatible
+                && is_loopback_base_url(&profile.base_url),
             provider,
         })
     }
 
-    fn provider(profile: &ModelProfile, key: String) -> Box<dyn LlmProvider> {
+    fn provider(profile: &ModelProfile, key: zeroize::Zeroizing<String>) -> Box<dyn LlmProvider> {
         let timeout = std::time::Duration::from_secs(profile.timeout_seconds);
         match profile.protocol {
             ModelProtocol::OpenAi => Box::new(
-                OpenAiCompatibleProvider::official(profile.base_url.clone(), key)
+                OpenAiCompatibleProvider::official_with_secret(profile.base_url.clone(), key)
                     .with_timeout(timeout),
             ),
             ModelProtocol::OpenAiCompatible => Box::new(
-                OpenAiCompatibleProvider::new(profile.base_url.clone(), key).with_timeout(timeout),
+                OpenAiCompatibleProvider::with_secret(profile.base_url.clone(), key)
+                    .with_timeout(timeout),
             ),
             ModelProtocol::Anthropic => Box::new(
-                AnthropicProvider::new(profile.base_url.clone(), key).with_timeout(timeout),
+                AnthropicProvider::with_secret(profile.base_url.clone(), key).with_timeout(timeout),
             ),
-            ModelProtocol::Gemini => {
-                Box::new(GeminiProvider::new(profile.base_url.clone(), key).with_timeout(timeout))
-            }
+            ModelProtocol::Gemini => Box::new(
+                GeminiProvider::with_secret(profile.base_url.clone(), key).with_timeout(timeout),
+            ),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
+    use crate::llm::{
         CancellationToken, LlmContentPart, LlmMessage, LlmRequest, LlmResponseFormat,
     };
-    use super::*;
+    use crate::{
+        config::{ModelProfile, ModelProtocol, SettingsDatabase},
+        llm::service::*,
+    };
+    #[derive(Default)]
+    struct MemorySecrets(std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>);
+    impl MemorySecrets {
+        fn new(_: &std::path::Path) -> Result<Self, String> {
+            Ok(Self::default())
+        }
+        fn write(&self, slot: &str, secret: &[u8]) -> Result<(), String> {
+            self.0.borrow_mut().insert(slot.into(), secret.to_vec());
+            Ok(())
+        }
+    }
+    impl crate::credentials::SecretStore for MemorySecrets {
+        fn read(&self, slot: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
+            Ok(self
+                .0
+                .borrow()
+                .get(slot)
+                .cloned()
+                .map(zeroize::Zeroizing::new))
+        }
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn saved_profiles_and_dpapi_credentials_drive_all_four_wire_adapters() {
         let root = tempfile::tempdir().unwrap();
         let db = SettingsDatabase::open(root.path()).unwrap();
-        let credentials = WindowsCredentials::new(root.path()).unwrap();
+        let credentials = MemorySecrets::new(root.path()).unwrap();
         for (index, protocol, case, path) in [
             ModelProtocol::OpenAi,
             ModelProtocol::Anthropic,
@@ -439,7 +465,7 @@ mod tests {
     async fn openai_compatible_sends_saved_dpapi_bearer_key() {
         let root = tempfile::tempdir().unwrap();
         let db = SettingsDatabase::open(root.path()).unwrap();
-        let credentials = WindowsCredentials::new(root.path()).unwrap();
+        let credentials = MemorySecrets::new(root.path()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/custom/v1", listener.local_addr().unwrap());
         let profile = ModelProfile {

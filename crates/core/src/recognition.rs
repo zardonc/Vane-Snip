@@ -33,6 +33,17 @@ pub enum RecognizedType {
 }
 
 impl RecognizedType {
+    pub fn catalog_key(self) -> &'static str {
+        match self {
+            Self::Text => "type_text",
+            Self::Table => "preset_table",
+            Self::Formula => "preset_formula",
+            Self::Code => "preset_code",
+            Self::List => "preset_list",
+            Self::Qr => "preset_qr",
+            Self::Question => "preset_question",
+        }
+    }
     pub fn factory_prompt(self) -> &'static str {
         match self {
             Self::Text => "Extract all visible text, preserving paragraphs.",
@@ -57,6 +68,7 @@ pub struct CustomPreset {
 pub enum DefaultRecognition {
     #[default]
     Auto,
+    OfflineText,
     Builtin(RecognizedType),
     Custom(u64),
     LastUsed,
@@ -69,11 +81,20 @@ pub struct RecognitionSettings {
     pub custom: Vec<CustomPreset>,
     pub default_action: DefaultRecognition,
     pub last_used: Option<DefaultRecognition>,
+    pub last_used_version: u8,
     pub image: ImageEncoding,
 }
 
 impl RecognitionSettings {
     pub fn default_mode(&self) -> RecognitionMode {
+        // Legacy Text was ambiguous. Keep that remembered action local until the
+        // user explicitly selects an AI preset; explicit defaults are unaffected.
+        if self.default_action == DefaultRecognition::LastUsed
+            && self.last_used_version == 0
+            && self.last_used == Some(DefaultRecognition::Builtin(RecognizedType::Text))
+        {
+            return RecognitionMode::Text;
+        }
         let action = if self.default_action == DefaultRecognition::LastUsed {
             self.last_used.as_ref().unwrap_or(&DefaultRecognition::Auto)
         } else {
@@ -81,6 +102,7 @@ impl RecognitionSettings {
         };
         match action {
             DefaultRecognition::Auto | DefaultRecognition::LastUsed => RecognitionMode::Auto,
+            DefaultRecognition::OfflineText => RecognitionMode::Text,
             DefaultRecognition::Builtin(RecognizedType::Qr) => RecognitionMode::Qr,
             DefaultRecognition::Builtin(kind) => RecognitionMode::Preset(*kind),
             DefaultRecognition::Custom(id) if self.custom.iter().any(|p| p.id == *id) => {
@@ -90,9 +112,10 @@ impl RecognitionSettings {
         }
     }
     pub fn remember(&mut self, mode: RecognitionMode) {
+        self.last_used_version = 1;
         self.last_used = Some(match mode {
             RecognitionMode::Auto => DefaultRecognition::Auto,
-            RecognitionMode::Text => DefaultRecognition::Builtin(RecognizedType::Text),
+            RecognitionMode::Text => DefaultRecognition::OfflineText,
             RecognitionMode::Qr => DefaultRecognition::Builtin(RecognizedType::Qr),
             RecognitionMode::Preset(kind) => DefaultRecognition::Builtin(kind),
             RecognitionMode::Custom(id) => DefaultRecognition::Custom(id),
@@ -428,34 +451,7 @@ fn model_request(
     prompt: &str,
 ) -> anyhow::Result<crate::llm::LlmRequest> {
     use crate::llm::{LlmContentPart, LlmMessage, LlmRequest, LlmResponseFormat};
-    use base64::Engine as _;
-    let mut image = RgbaImage::from_raw(raster.width, raster.height, raster.rgba.clone())
-        .context("Invalid recognition image")?;
-    ensure!(
-        image.width() > 0 && image.height() > 0,
-        "Empty recognition image"
-    );
-    for pixel in image.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u32::from(*channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
-        }
-        pixel[3] = 255;
-    }
-    ensure!(
-        (1..=16384).contains(&model.image.max_dimension),
-        "Invalid image size limit"
-    );
-    ensure!(
-        (1..=100).contains(&model.image.jpeg_quality),
-        "Invalid JPEG quality"
-    );
-    let image = DynamicImage::ImageRgba8(image)
-        .thumbnail(model.image.max_dimension, model.image.max_dimension)
-        .to_rgb8();
-    let mut bytes = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, model.image.jpeg_quality)
-        .encode_image(&image)?;
+    let encoded = encode_upload_image(raster, model.image)?;
     Ok(LlmRequest {
         model: model.model.into(),
         temperature: model.temperature,
@@ -466,13 +462,46 @@ fn model_request(
             LlmMessage::system(RECOGNITION_GUARD),
             LlmMessage::user_parts(vec![
                 LlmContentPart::Text(prompt.into()),
-                LlmContentPart::image_data_url_high(format!(
-                    "data:image/jpeg;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                )),
+                LlmContentPart::image_data_url_high(encoded),
             ]),
         ],
     })
+}
+
+pub(crate) fn encode_upload_image(
+    raster: &Raster,
+    options: ImageEncoding,
+) -> anyhow::Result<String> {
+    use base64::Engine as _;
+    let mut image = RgbaImage::from_raw(raster.width, raster.height, raster.rgba.clone())
+        .context("Invalid recognition image")?;
+    ensure!(
+        image.width() > 0 && image.height() > 0,
+        "Empty recognition image"
+    );
+    matte_white(&mut image);
+    ensure!(
+        (1..=16384).contains(&options.max_dimension),
+        "Invalid image size limit"
+    );
+    ensure!(
+        (1..=100).contains(&options.jpeg_quality),
+        "Invalid JPEG quality"
+    );
+    let image = DynamicImage::ImageRgba8(image);
+    let image = if image.width().max(image.height()) > options.max_dimension {
+        image.thumbnail(options.max_dimension, options.max_dimension)
+    } else {
+        image
+    }
+    .to_rgb8();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, options.jpeg_quality)
+        .encode_image(&image)?;
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -605,6 +634,7 @@ pub struct RecognitionOutput {
     pub qr: Vec<QrResult>,
     pub engine: String,
     pub mode: RecognitionMode,
+    pub produced_by_model: bool,
     pub elapsed: std::time::Duration,
 }
 
@@ -662,6 +692,7 @@ impl RecognitionRequest {
             qr,
             engine: engine_label,
             mode: self.mode,
+            produced_by_model: false,
             elapsed: started.elapsed(),
         })
     }
@@ -680,13 +711,7 @@ fn grayscale(raster: &Raster) -> anyhow::Result<GrayImage> {
     );
     let mut image = RgbaImage::from_raw(raster.width, raster.height, raster.rgba.clone())
         .context("Invalid recognition image")?;
-    for pixel in image.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u32::from(*channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
-        }
-        pixel[3] = 255;
-    }
+    matte_white(&mut image);
     Ok(DynamicImage::ImageRgba8(image).to_luma8())
 }
 
@@ -805,8 +830,33 @@ pub fn postprocess_text(text: &str, merge_line_breaks: bool) -> String {
     output
 }
 
+fn matte_white(image: &mut RgbaImage) {
+    for pixel in image.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upload_encoder_does_not_enlarge_small_images() {
+        use base64::Engine as _;
+        let raster = crate::ports::Raster {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        };
+        let data = super::encode_upload_image(&raster, Default::default()).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.split_once(',').unwrap().1)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 2));
+    }
     use super::*;
 
     #[test]

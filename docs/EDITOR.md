@@ -8,8 +8,10 @@ Closing a window releases its source raster, scene and preview. Images are never
 automatically saved. Tool styles are remembered across editor windows during the
 application session.
 
-The 52 logical pixel white header contains Pin, Copy, Save and the green
-Sanitize and recognize dropdown. The centered image sits on an oatmeal diamond
+The 52 logical pixel themed header contains exactly four controls: Pin, Copy,
+Save and the green Sanitize and recognize dropdown. The annotation-ignore option
+is inside that menu, alongside local OCR/QR, Auto, AI presets, custom prompts
+and screenshot translation. It has no additional header toggle. The centered image sits on an oatmeal diamond
 grid, above the floating six-tool dock, contextual styles and history/zoom controls.
 Both Chinese and English strings live in the core catalogs.
 

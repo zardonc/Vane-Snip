@@ -1,6 +1,5 @@
-#![cfg(windows)]
-
-use vane_core::credentials::{CredentialStatus, WindowsCredentials};
+use super::WindowsCredentials;
+use vane_core::credentials::CredentialStatus;
 
 #[test]
 fn reading_corrupt_credentials_preserves_original_before_recovery() {

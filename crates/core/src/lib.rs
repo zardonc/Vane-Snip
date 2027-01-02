@@ -2,7 +2,6 @@
 pub mod capture;
 pub mod capture_service;
 pub mod config;
-#[cfg(windows)]
 pub mod credentials;
 #[path = "editor_scene.rs"]
 pub mod editor;

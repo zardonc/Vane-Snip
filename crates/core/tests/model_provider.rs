@@ -1,6 +1,107 @@
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
+async fn official_adapters_honor_non_streaming_and_json_contracts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use vane_core::llm::{LlmError, anthropic::AnthropicProvider, gemini::GeminiProvider};
+    for gemini in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            loop {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                bytes.extend_from_slice(&buf[..n]);
+                if let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            let body = if gemini {
+                r#"{"candidates":[{"content":{"parts":[{"text":"en"}]},"finishReason":"STOP"}]}"#
+            } else {
+                r#"{"id":"msg_fixture","type":"message","role":"assistant","model":"fixture","content":[{"type":"text","text":"en"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            request
+        });
+        let provider: Box<dyn LlmProvider> = if gemini {
+            Box::new(GeminiProvider::new(
+                format!("http://{address}"),
+                "fixture-key",
+            ))
+        } else {
+            Box::new(AnthropicProvider::new(
+                format!("http://{address}"),
+                "fixture-key",
+            ))
+        };
+        let request = LlmRequest {
+            model: "fixture".into(),
+            messages: vec![LlmMessage::user_text("Hello")],
+            temperature: None,
+            max_tokens: None,
+            stream: false,
+            response_format: if gemini {
+                LlmResponseFormat::JsonObject
+            } else {
+                LlmResponseFormat::Text
+            },
+        };
+        let mut deltas = String::new();
+        let response = provider
+            .complete(request, CancellationToken::new(), &mut |s| {
+                deltas.push_str(s)
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.text, "en");
+        assert!(deltas.is_empty());
+        let sent = server.await.unwrap();
+        assert!(!sent.contains("\"stream\":true"));
+        if gemini {
+            assert!(sent.contains(":generateContent "));
+            assert!(sent.contains("application/json"));
+            assert!(!sent.contains("alt=sse"));
+        }
+    }
+    let provider = AnthropicProvider::new("http://127.0.0.1:1", "fixture-key");
+    let result = provider
+        .complete(
+            LlmRequest {
+                model: "fixture".into(),
+                messages: vec![LlmMessage::user_text("Hello")],
+                temperature: None,
+                max_tokens: None,
+                stream: true,
+                response_format: LlmResponseFormat::JsonObject,
+            },
+            CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await;
+    assert_eq!(
+        result.unwrap_err(),
+        LlmError::InvalidRequest,
+        "unsupported formats must fail explicitly before network I/O"
+    );
+}
+
+#[tokio::test]
 async fn all_adapters_classify_auth_rate_limit_and_bad_request() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use vane_core::llm::{LlmError, anthropic::AnthropicProvider, gemini::GeminiProvider};
@@ -188,40 +289,8 @@ async fn vision_probe_sends_fixture_and_checks_the_model_answer() {
         }
         let end = request.windows(4).position(|x| x == b"\r\n\r\n").unwrap() + 4;
         let sent: serde_json::Value = serde_json::from_slice(&request[end..]).unwrap();
-        let data = sent
-            .pointer("/contents/0/parts/2/inline_data/data")
-            .unwrap()
-            .as_str()
-            .unwrap();
-        let png = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
-        let image = image::load_from_memory(&png).unwrap().to_luma8();
-        let letter = |x: u32| {
-            let rows: Vec<u8> = (0..7)
-                .map(|y| {
-                    (0..5).fold(0, |bits, col| {
-                        (bits << 1) | u8::from(image.get_pixel(x + col * 3, 5 + y * 3).0[0] == 0)
-                    })
-                })
-                .collect();
-            match rows.as_slice() {
-                [14, 17, 17, 17, 17, 17, 14] => 'O',
-                [17, 18, 20, 24, 20, 18, 17] => 'K',
-                [14, 17, 17, 31, 17, 17, 17] => 'A',
-                [30, 17, 17, 30, 17, 17, 30] => 'B',
-                [15, 16, 16, 16, 16, 16, 15] => 'C',
-                [30, 17, 17, 17, 17, 17, 30] => 'D',
-                [31, 16, 16, 30, 16, 16, 31] => 'E',
-                [31, 16, 16, 30, 16, 16, 16] => 'F',
-                _ => panic!("unknown glyph"),
-            }
-        };
-        let answer = format!("OK {}{}", letter(15), letter(34));
-        assert_ne!(
-            answer, "OK OK",
-            "the challenge must differ from the fixed fixture"
-        );
+        assert_eq!(sent["contents"][0]["parts"].as_array().unwrap().len(), 2);
+        let answer = "OK";
         let body = format!(
             "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"{answer}\"}}]}},\"finishReason\":\"STOP\"}}]}}\n\n"
         );

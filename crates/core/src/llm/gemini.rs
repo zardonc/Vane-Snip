@@ -9,9 +9,16 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(base_url: impl Into<String>, key: impl Into<String>) -> Self {
+        Self::with_secret(base_url, zeroize::Zeroizing::new(key.into()))
+    }
+
+    pub(crate) fn with_secret(
+        base_url: impl Into<String>,
+        key: zeroize::Zeroizing<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into(),
-            key: zeroize::Zeroizing::new(key.into()),
+            key,
             timeout: std::time::Duration::from_secs(30),
         }
     }
@@ -58,12 +65,19 @@ impl LlmProvider for GeminiProvider {
                 return Err(LlmError::InvalidRequest);
             }
             let path = format!(
-                "{}/v1beta/models/{}:streamGenerateContent",
+                "{}/v1beta/models/{}:{}",
                 url.path().trim_end_matches('/'),
-                request.model
+                request.model,
+                if request.stream {
+                    "streamGenerateContent"
+                } else {
+                    "generateContent"
+                }
             );
             url.set_path(&path);
-            url.set_query(Some("alt=sse"));
+            if request.stream {
+                url.set_query(Some("alt=sse"));
+            }
             let mut contents = Vec::new();
             let mut system = Vec::new();
             for message in request.messages {
@@ -103,6 +117,10 @@ impl LlmProvider for GeminiProvider {
             if !system.is_empty() {
                 body["system_instruction"] = serde_json::json!({"parts":system});
             }
+            if request.response_format == super::LlmResponseFormat::JsonObject {
+                body["generationConfig"]["responseMimeType"] =
+                    serde_json::json!("application/json");
+            }
             if let Some(t) = request.temperature {
                 body["generationConfig"]["temperature"] = serde_json::json!(t);
             }
@@ -117,7 +135,7 @@ impl LlmProvider for GeminiProvider {
                 .send();
             let mut response = tokio::select! {
                 _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-                result = tokio::time::timeout(self.timeout, call) => match result { Ok(Ok(r)) => r, Ok(Err(e)) if e.is_timeout() => return Err(LlmError::Timeout), Ok(Err(_)) => return Err(LlmError::NetworkOrTimeout), Err(_) => return Err(LlmError::Timeout) }
+                result = tokio::time::timeout(self.timeout, call) => match result { Ok(Ok(r)) => r, Ok(Err(e)) if e.is_timeout() => return Err(LlmError::Timeout), Ok(Err(_)) => return Err(LlmError::Network), Err(_) => return Err(LlmError::Timeout) }
             };
             match response.status().as_u16() {
                 200 => (),
@@ -125,6 +143,41 @@ impl LlmProvider for GeminiProvider {
                 429 => return Err(LlmError::QuotaOrRateLimited),
                 400 | 422 => return Err(LlmError::InvalidRequest),
                 _ => return Err(LlmError::InvalidResponse),
+            }
+            if !request.stream {
+                let mut bytes = Vec::new();
+                loop {
+                    let chunk = tokio::select! {
+                        _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+                        result = tokio::time::timeout(self.timeout, response.chunk()) => result.map_err(|_| LlmError::Timeout)?.map_err(|e| if e.is_timeout() { LlmError::Timeout } else { LlmError::Network })?,
+                    };
+                    let Some(chunk) = chunk else {
+                        break;
+                    };
+                    bytes.extend_from_slice(&chunk);
+                    if bytes.len() > 512 * 1024 {
+                        return Err(LlmError::InvalidResponse);
+                    }
+                }
+                let value: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|_| LlmError::InvalidResponse)?;
+                if value.get("error").is_some()
+                    || value.pointer("/candidates/0/finishReason").is_none()
+                {
+                    return Err(LlmError::InvalidResponse);
+                }
+                let parts = value
+                    .pointer("/candidates/0/content/parts")
+                    .and_then(|v| v.as_array())
+                    .ok_or(LlmError::InvalidResponse)?;
+                let output: String = parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|v| v.as_str()))
+                    .collect();
+                if output.trim().is_empty() || output.len() > 128 * 1024 {
+                    return Err(LlmError::InvalidResponse);
+                }
+                return Ok(LlmResponse { text: output });
             }
             let mut raw = Vec::new();
             let mut frame = String::new();
@@ -134,7 +187,7 @@ impl LlmProvider for GeminiProvider {
             loop {
                 let chunk = tokio::select! {
                     _ = cancel.cancelled() => return Err(LlmError::Cancelled),
-                    result = tokio::time::timeout(self.timeout, response.chunk()) => match result { Ok(Ok(c)) => c, Ok(Err(e)) if e.is_timeout() => return Err(LlmError::Timeout), Ok(Err(_)) => return Err(LlmError::NetworkOrTimeout), Err(_) => return Err(LlmError::Timeout) }
+                    result = tokio::time::timeout(self.timeout, response.chunk()) => match result { Ok(Ok(c)) => c, Ok(Err(e)) if e.is_timeout() => return Err(LlmError::Timeout), Ok(Err(_)) => return Err(LlmError::Network), Err(_) => return Err(LlmError::Timeout) }
                 };
                 let Some(chunk) = chunk else { break };
                 total += chunk.len();

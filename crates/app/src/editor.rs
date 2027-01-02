@@ -1235,11 +1235,7 @@ impl Editor {
         let recognize_qr = self.text("editor_recognize_qr");
         let recognize_auto = self.text("recognition_auto");
         let choices = self.preset_choices.clone();
-        let translate = if self.locale == Locale::Chinese {
-            "截图翻译"
-        } else {
-            "Translate screenshot"
-        };
+        let translate = self.text("key_translate");
         let ignore_label = self.text("editor_ignore_annotations");
         DropdownButton::new("editor-recognition-dropdown")
             .button(
@@ -1293,10 +1289,12 @@ impl Editor {
                                 .update(cx, |v, cx| v.export(ExportAction::Recognize(mode), w, cx));
                         }));
                 }
-                menu.item(PopupMenuItem::new(translate).on_click(move |_, w, cx| {
-                    let _ =
-                        translation.update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
-                }))
+                menu.item(
+                    PopupMenuItem::new(translate.clone()).on_click(move |_, w, cx| {
+                        let _ = translation
+                            .update(cx, |v, cx| v.export(ExportAction::Translate, w, cx));
+                    }),
+                )
                 .separator()
                 .item(
                     PopupMenuItem::new(ignore_label.clone())
@@ -1562,15 +1560,6 @@ impl Render for Editor {
                         )
                         .disabled(self.busy)
                         .on_click(cx.listener(|v, _, w, cx| v.export(ExportAction::Save, w, cx))),
-                    )
-                    .child(
-                        gpui_kit::component::button::Toggle::new("ignore-visible-annotations")
-                            .label(self.text("editor_ignore_annotations"))
-                            .checked(self.ignore_annotations)
-                            .on_click(cx.listener(|v, checked, _, cx| {
-                                v.ignore_annotations = *checked;
-                                cx.notify();
-                            })),
                     )
                     .child(recognition),
             );

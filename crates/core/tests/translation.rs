@@ -2,6 +2,31 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use vane_core::translation::{QuickProvider, TranslationRequest, TranslationService};
 
+async fn read_complete_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut data = Vec::new();
+    loop {
+        let mut buf = [0; 4096];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert_ne!(n, 0, "request ended before its body");
+        data.extend_from_slice(&buf[..n]);
+        if let Some(end) = data.windows(4).position(|v| v == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end]);
+            let len = head
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            if data.len() >= end + 4 + len {
+                return data;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn traditional_chinese_is_distinct_from_simplified() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -177,7 +202,7 @@ async fn microsoft_and_deepl_distinguish_chinese_scripts_and_variants() {
             )
             .await
             .unwrap_err();
-        assert_eq!(err, "deepl_chinese_script_unsupported");
+        assert_eq!(err.code(), "deepl_chinese_script_unsupported");
     }
     for target in ["zh-TW", "zh-SG"] {
         let result = dl
@@ -240,7 +265,7 @@ async fn deepl_classifies_auth_and_quota_statuses() {
             )
             .await
             .unwrap_err();
-        assert_eq!(err, expected);
+        assert_eq!(err.code(), expected);
     }
     server.await.unwrap();
 }
@@ -264,15 +289,14 @@ fn resolve_alternate_target_keeps_target_and_fallback_recoverable() {
 
 #[tokio::test]
 async fn vision_translation_allows_simplified_and_traditional_chinese_pair() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use vane_core::llm::openai_compatible::OpenAiCompatibleProvider;
     use vane_core::translation::translate_image_with_model;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut bytes = [0; 4096];
-        let _ = socket.read(&mut bytes).await.unwrap();
+        let _ = read_complete_request(&mut socket).await;
         let body = "data: {\"choices\":[{\"delta\":{\"content\":\"繁體\"}}]}\n\ndata: [DONE]\n\n";
         socket
             .write_all(
@@ -291,6 +315,7 @@ async fn vision_translation_allows_simplified_and_traditional_chinese_pair() {
         "fixture",
         None,
         vane_core::translation::ImageTranslationRequest {
+            encoding: Default::default(),
             image: vane_core::ports::Raster {
                 width: 2,
                 height: 2,
@@ -443,7 +468,8 @@ async fn a_stalled_request_obeys_timeout_and_cancellation() {
         service
             .translate(request(), CancellationToken::new(), &mut |_| {})
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code(),
         "timeout"
     );
     let cancel = CancellationToken::new();
@@ -456,7 +482,8 @@ async fn a_stalled_request_obeys_timeout_and_cancellation() {
         service
             .translate(request(), cancel, &mut |_| {})
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code(),
         "cancelled"
     );
     server.abort();
@@ -839,34 +866,6 @@ async fn configured_model_can_be_used_through_the_common_translation_service() {
     server.await.unwrap();
 }
 
-#[cfg(windows)]
-#[test]
-fn configured_deepl_uses_an_independent_credential_store() {
-    use vane_core::config::SettingsDatabase;
-    use vane_core::credentials::WindowsCredentials;
-    use vane_core::settings::{TranslationChannel, TranslationSettings};
-    use vane_core::translation::{configured_service, deepl_credentials};
-    let root = tempfile::tempdir().unwrap();
-    let db = SettingsDatabase::open(root.path()).unwrap();
-    let model_credentials = WindowsCredentials::new(root.path()).unwrap();
-    model_credentials.write("deepl", b"profile-secret").unwrap();
-    let deepl = deepl_credentials(root.path()).unwrap();
-    deepl.write("deepl", b"translation-secret").unwrap();
-    let options = TranslationSettings {
-        channel: TranslationChannel::DeepLFree,
-        ..Default::default()
-    };
-    assert!(configured_service(&db, &options, Duration::from_secs(5)).is_ok());
-    assert_eq!(
-        &**model_credentials.read("deepl").unwrap().unwrap(),
-        b"profile-secret"
-    );
-    assert_eq!(
-        &**deepl.read("deepl").unwrap().unwrap(),
-        b"translation-secret"
-    );
-}
-
 #[tokio::test]
 async fn screenshot_session_publishes_source_before_streaming_translation() {
     use std::sync::{Arc, Mutex};
@@ -975,7 +974,7 @@ async fn vision_translation_sends_the_image_and_streams_the_answer() {
                 }
             }
         }
-        assert!(String::from_utf8_lossy(&request).contains("data:image/png;base64,"));
+        assert!(String::from_utf8_lossy(&request).contains("data:image/jpeg;base64,"));
         let body =
             "data: {\"choices\":[{\"delta\":{\"content\":\"Bonjour\"}}]}\n\ndata: [DONE]\n\n";
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
@@ -992,6 +991,7 @@ async fn vision_translation_sends_the_image_and_streams_the_answer() {
         "fixture",
         None,
         vane_core::translation::ImageTranslationRequest {
+            encoding: Default::default(),
             image,
             source: "auto".into(),
             target: "fr".into(),

@@ -32,6 +32,47 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn global() -> &'static Self {
+        static CATALOG: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+        CATALOG.get_or_init(Self::bundled)
+    }
+    pub fn language_name<'a>(&'a self, locale: Locale, code: &'a str) -> &'a str {
+        let key = match code {
+            "auto" => "language_auto",
+            "zh-CN" | "zh-Hans" | "zh" => "language_zh-CN",
+            "zh-TW" | "zh-Hant" => "language_zh-TW",
+            _ => match code.split('-').next().unwrap_or(code) {
+                "en" => "language_en",
+                "ja" => "language_ja",
+                "ko" => "language_ko",
+                "fr" => "language_fr",
+                "de" => "language_de",
+                "es" => "language_es",
+                "ru" => "language_ru",
+                _ => return code,
+            },
+        };
+        self.text(locale, key)
+    }
+    /// Format configuration failures without exposing internal SQLite/OS messages.
+    pub fn configuration_error(&self, locale: Locale, detail: &str) -> String {
+        if let Some((key, _)) = self
+            .english
+            .iter()
+            .find(|(_, value)| value.as_str() == detail)
+        {
+            return self.text(locale, key).into();
+        }
+        if self.chinese.values().any(|value| value == detail) {
+            return detail.into();
+        }
+        let key = format!("service_{detail}");
+        if self.english.contains_key(&key) {
+            return self.text(locale, &key).into();
+        }
+        self.text(locale, "models_configuration_failed").into()
+    }
+
     pub fn shortcut_label(&self, locale: Locale, action: crate::hotkeys::ShortcutAction) -> &str {
         use crate::hotkeys::ShortcutAction::*;
         let key = match action {

@@ -4,8 +4,10 @@ The settings center uses GPUI Kit `Settings` pages with a fixed 220px navigation
 rail, one green capture capsule and one header. Its capture capsule dropdown
 starts region, fullscreen or window capture. General controls persist language
 and theme through the existing preferences facade. Capture and shortcut
-settings use the schema-2 `application_settings` table; migration retains
-schema-1 preferences. No screenshot bytes enter SQLite.
+settings use `application_settings`; schema 4 also includes model profiles and
+task routes, retaining schema-1 preferences and schema-2 application settings.
+Application settings now contain translation, recognition and image-upload
+preferences. No screenshot bytes or recognition history enter SQLite.
 
 ## Public hooks
 
@@ -28,7 +30,10 @@ schema-1 preferences. No screenshot bytes enter SQLite.
   desktop; completion drops both buffers. Window selection adjustments stay
   within the acquired pixel buffer, even if its bounds extend beyond the desktop.
   The complete window selection stays fixed; a resized subset can move within it.
-- `SettingsService` owns `SettingsDatabase`. Construct it with
+- `SettingsService` owns the settings facade. Handles to `SettingsDatabase` for
+  one canonical directory share a synchronized connection and cached snapshot;
+  section updates are atomic and external SQLite commits invalidate the cache.
+  Construct it with
   `SettingsService::new(database)?`, then pass `settings` in `ShellServices`.
   `HotkeyRegistry` owns the native registration port. A replacement registers
   before persistence and releases the old key only after success; persistence
@@ -38,8 +43,10 @@ schema-1 preferences. No screenshot bytes enter SQLite.
   `Fullscreen`, `WindowCapture`, `CaptureEnded`, and `Notice(String)` alongside
   Capture/Open/Quit. `CaptureEnded` restores Settings only if this capture hid a
   previously visible, unpinned Settings window.
-- `overlay::launch_with_options` takes `CaptureOptions { mode, cursor,
-  preferences, events }`. Window-buffer captures still feed `session.crop()`;
+- `overlay::launch_with_options` takes `CaptureOptions { mode, auto_recognize,
+  cursor, preferences, events, translate }`. `auto_recognize` starts the saved
+  recognition default; `translate` starts screenshot translation after selection.
+  Window-buffer captures still feed `session.crop()`;
   the editor and recognition workers should preserve their own action branches.
 - `settings_center::render_with_actions` accepts extra header elements for the
   recognition worker's Open/Paste entry points. The pin action is appended; the
